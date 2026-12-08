@@ -89,6 +89,8 @@ jobs:
 
       - name: Install radar and website dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           echo "PYTHON_BRIEF=$RUNNER_TEMP/weekly-venv/bin/python" >> "$GITHUB_ENV"
           echo "VENV=$RUNNER_TEMP/weekly-venv/bin" >> "$GITHUB_ENV"
           python -m venv "$RUNNER_TEMP/weekly-venv"
@@ -98,6 +100,11 @@ jobs:
           "$RUNNER_TEMP/weekly-venv/bin/python" -m playwright install --with-deps chromium
 
       - name: Generate and open the website PR
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_KAI_RECEIVE_ID: ${{ secrets.FEISHU_KAI_RECEIVE_ID }}
+          FEISHU_KAI_RECEIVE_ID_TYPE: ${{ secrets.FEISHU_KAI_RECEIVE_ID_TYPE }}
         run: |
           args=(--no-auto-merge)
           if [[ "${{ inputs.with_recipe || 'false' }}" == "true" ]]; then
