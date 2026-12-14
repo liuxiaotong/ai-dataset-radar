@@ -7,26 +7,25 @@
 <p><strong>多源异步竞争情报引擎 — 增量水位线扫描 · 异常检测告警 · 三维交叉分析 · Agent 原生</strong></p>
 
 <p>
-<a href="https://github.com/liuxiaotong/ai-dataset-radar">GitHub</a> · <a href="https://pypi.org/project/knowlyr-radar/">PyPI</a> · <a href="https://knowlyr.com">knowlyr.com</a> · <a href="landing-en.md">English</a>
+<a href="https://github.com/liuxiaotong/ai-dataset-radar">GitHub</a> · <a href="https://pypi.org/project/ai-dataset-radar/">PyPI</a> · <a href="https://knowlyr.com">knowlyr.com</a> · <a href="landing-en.md">English</a>
 </p>
 
 </div>
 
 ## 摘要
 
-AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**和**被动式监控**三重瓶颈。AI Dataset Radar 提出一种多源异步竞争情报引擎：通过 **aiohttp 全链路并发采集**覆盖 7 大数据源共 337+ 监控目标（86 HF orgs / 50 GitHub orgs / 71 博客 / 125 X 账户 / 5 Reddit / Papers with Code），通过**组织级水位线增量扫描**将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$，通过 **7 条异常检测规则**跨 4 类别实现从被动查看到主动告警的闭环。
+AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**和**被动式监控**三重瓶颈。AI Dataset Radar 提出一种多源异步竞争情报引擎：通过 **aiohttp 全链路并发采集**覆盖 6 大核心数据源共 333+ 监控目标（86 HF orgs / 50 GitHub orgs / 71 博客 / 126 X 账户 / 论文 arXiv + HF Papers / Reddit 社区），通过**组织级水位线增量扫描**将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$，通过 **7 条基于规则的异常检测**跨 4 类别（零数据、阈值波动、趋势信号、结构变更）实现从被动查看到主动告警的闭环。
 
-> **AI Dataset Radar** 实现了一个多源异步竞争情报引擎，覆盖 86 个 HuggingFace 组织、50 个 GitHub 组织、71 个博客、125 个 X 账户、5 个 Reddit 社区以及 Papers with Code。系统特色包括组织级水位线增量扫描（将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$）、4 类别 7 条规则的异常检测，以及三维交叉分析（竞品矩阵、数据集谱系、组织关系图谱）。对外暴露 19 个 MCP 工具、19 个 REST 端点和 7 个 Claude Code Skills，实现 Agent 原生集成。
+> **AI Dataset Radar** 实现了一个多源异步竞争情报引擎，覆盖 86 个 HuggingFace 组织、50 个 GitHub 组织、71 个博客、126 个 X 账户、arXiv + HF Papers 论文源以及 Reddit 社区。系统特色包括组织级水位线增量扫描（将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$）、4 类别 7 条规则的异常检测告警，以及三维交叉分析（竞品矩阵、数据集谱系、组织关系图谱）。对外暴露 19 个 MCP 工具、19 个 REST 端点和 7 个 Claude Code Skills，实现 Agent 原生集成。
 
 ## 系统架构
 
 ```mermaid
 flowchart TD
-    subgraph S[" 7 大数据源 · 337+ 监控目标"]
+    subgraph S[" 6 大核心数据源 · 333+ 监控目标"]
         direction LR
         S1["HuggingFace<br/>86 orgs"] ~~~ S2["GitHub<br/>50 orgs"] ~~~ S3["博客<br/>71 sources"]
-        S4["论文<br/>arXiv + HF"] ~~~ S5["X / Twitter<br/>125 accounts"] ~~~ S6["Reddit<br/>5 communities"]
-        S7["Papers with Code"]
+        S4["论文<br/>arXiv + HF"] ~~~ S5["X / Twitter<br/>126 accounts"] ~~~ S6["Reddit<br/>社区"]
     end
 
     S --> T["采集器<br/>aiohttp 异步 · 组织级水位线"]
@@ -59,10 +58,10 @@ flowchart TD
 
 | 特性 | 说明 |
 |:---|:---|
-| **多源异步采集** | 7 源 337+ 目标，aiohttp 全链路并发，单次扫描 500+ 并发请求 |
+| **多源异步采集** | 6 大核心源 333+ 目标，aiohttp 全链路并发，单次扫描 500+ 并发请求 |
 | **水位线增量扫描** | 每源每组织独立水位线，API 调用量从 $O(N)$ 降至 $O(\Delta N)$ |
 | **三维交叉分析** | 竞品矩阵 + 数据集谱系 + 组织关系图谱 |
-| **异常检测与告警** | 7 条规则 × 4 类别，指纹去重，Email + Webhook 分发 |
+| **异常检测与告警** | 7 条规则 × 4 类别（零数据 / 阈值 / 趋势 / 变更），指纹去重，Email + Webhook 分发 |
 | **时序持久化** | SQLite 每日快照，批量 upsert，长周期趋势分析 |
 | **Agent 原生接口** | 19 MCP 工具 + 19 REST 端点 + 7 Claude Code Skills |
 | **AI 驱动洞察** | LLM 自动生成分析报告，多 Provider（Anthropic / Kimi / DeepSeek） |
@@ -90,26 +89,25 @@ docker compose run scan
 
 | 来源 | 数量 | 覆盖范围 |
 |:---|---:|:---|
-| **HuggingFace** | 86 orgs | 67 个实验室 + 27 个供应商（含机器人、欧洲、亚太） |
+| **HuggingFace** | 86 orgs | 67 个实验室 + 28 个供应商（去重 86 个 HF 组织，含机器人、欧洲、亚太） |
 | **博客** | 71 源 | 实验室 + 研究者 + 独立博客 + 数据供应商 |
 | **GitHub** | 50 orgs | AI 实验室 + 中国开源 + 机器人 + 数据供应商 |
 | **论文** | 2 源 | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **Papers with Code** | API | 数据集/榜单追踪，论文引用关系 |
-| **X/Twitter** | 125 账户 | 13 类别，CEO/Leaders + 研究者 + 机器人 |
-| **Reddit** | 5 社区 | MachineLearning、LocalLLaMA、dataset、deeplearning、LanguageTechnology |
+| **X/Twitter** | 126 账户 | 13 类别，CEO/Leaders + 研究者 + 机器人 |
+| **Reddit** | 6 社区 | MachineLearning、LanguageTechnology、LocalLLaMA、dataset、deeplearning、artificial |
 
 ## 生态系统
 
 | 层 | 项目 | PyPI | 描述 | 仓库 |
 |:---|:---|:---|:---|:---|
-| 发现 | **Radar** | knowlyr-radar | 多源竞争情报 · 增量扫描 · 异常告警 | 当前项目 |
+| 发现 | **Radar** | ai-dataset-radar | 多源竞争情报 · 增量扫描 · 异常告警 | 当前项目 |
 | 分析 | **DataRecipe** | knowlyr-datarecipe | 逆向分析、Schema 提取、成本估算 | [GitHub](https://github.com/liuxiaotong/data-recipe) |
 | 生产 | **DataSynth** | knowlyr-datasynth | LLM 批量合成 | [GitHub](https://github.com/liuxiaotong/data-synth) |
 | 生产 | **DataLabel** | knowlyr-datalabel | 轻量标注 | [GitHub](https://github.com/liuxiaotong/data-label) |
 | 质量 | **DataCheck** | knowlyr-datacheck | 规则验证、重复检测、分布分析 | [GitHub](https://github.com/liuxiaotong/data-check) |
 | 审计 | **ModelAudit** | knowlyr-modelaudit | 蒸馏检测、模型指纹 | [GitHub](https://github.com/liuxiaotong/model-audit) |
-| 协商 | **Crew** | knowlyr-crew | 对抗式多智能体协商 · 持久记忆进化 · MCP 原生 | [GitHub](https://github.com/liuxiaotong/knowlyr-crew) |
-| 身份 | **knowlyr-id** | — | 身份系统 + AI 员工运行时 | [GitHub](https://github.com/liuxiaotong/knowlyr-id) |
+| 协商 | **Ensoul** | — | 对抗式多智能体协商 · 持久记忆进化 · MCP 原生 | [GitHub](https://github.com/liuxiaotong/ensoul) |
+| 身份 | **knowlyr-id** | — | 身份系统 + AI 员工运行时 | [id.knowlyr.com](https://id.knowlyr.com) |
 | Agent 训练 | **knowlyr-gym** | sandbox/recorder/reward/hub | Gymnasium 风格 RL 框架 · 过程奖励模型 · SFT/DPO/GRPO | [GitHub](https://github.com/liuxiaotong/knowlyr-gym) |
 
 ---

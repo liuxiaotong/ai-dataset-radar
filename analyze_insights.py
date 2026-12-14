@@ -295,11 +295,19 @@ def main():
             period = json.loads(report_json.read_text(encoding="utf-8")).get("period") or {}
         except (OSError, json.JSONDecodeError):
             period = {}
-        if period.get("backfill") and period.get("start") and period.get("end"):
-            user_parts.append(
-                f"## 扫描窗口\n\n{period['start']} 至 {period['end']}（左闭右开）。"
-                "这是按历史窗口补扫的数据，不是运行当天的实时周刊。\n\n"
-            )
+        if period.get("start") and period.get("end"):
+            if period.get("backfill"):
+                user_parts.append(
+                    f"## 扫描窗口\n\n{period['start']} 至 {period['end']}（左闭右开）。"
+                    "这是按历史窗口补扫的数据，不是运行当天的实时周刊。"
+                    "标题与 P0 头条须以窗口内发生的新发布或新进展为准。\n\n"
+                )
+            else:
+                user_parts.append(
+                    f"## 扫描窗口\n\n{str(period['start'])[:10]} 至 {str(period['end'])[:10]}。"
+                    "标题与 P0 头条须以本期窗口内发生的新发布或新进展为准，"
+                    "不要把创建日期早于窗口的历史条目首发日期写成头条。\n\n"
+                )
     user_parts.append(f"## 扫描数据（{args.date}）\n\n")
     user_parts.append(prompt_file.read_text())
 

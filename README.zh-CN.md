@@ -15,18 +15,18 @@
 
 <p><strong>多源异步竞争情报引擎 — 增量水位线扫描 · 异常检测告警 · 三维交叉分析 · Agent 原生</strong></p>
 
-[![PyPI](https://img.shields.io/pypi/v/knowlyr-radar?color=blue)](https://pypi.org/project/knowlyr-radar/)
-[![Downloads](https://img.shields.io/pypi/dm/knowlyr-radar)](https://pypi.org/project/knowlyr-radar/)
-[![CI](https://github.com/liuxiaotong/ai-dataset-radar/actions/workflows/ci.yml/badge.svg)](https://github.com/liuxiaotong/ai-dataset-radar/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/ai-dataset-radar?color=blue)](https://pypi.org/project/ai-dataset-radar/)
+[![Downloads](https://img.shields.io/pypi/dm/ai-dataset-radar)](https://pypi.org/project/ai-dataset-radar/)
+[![CI](https://github.com/liuxiaotong/ai-dataset-radar/actions/workflows/check.yml/badge.svg)](https://github.com/liuxiaotong/ai-dataset-radar/actions/workflows/check.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 <br/>
 [![Tests](https://img.shields.io/badge/tests-999_passed-brightgreen.svg)](#开发)
 [![MCP Tools](https://img.shields.io/badge/MCP_Tools-19-purple.svg)](#mcp-服务器)
-[![Data Sources](https://img.shields.io/badge/Data_Sources-7-orange.svg)](#数据源)
+[![Data Sources](https://img.shields.io/badge/Data_Sources-6-orange.svg)](#数据源)
 [![Skills](https://img.shields.io/badge/Skills-7-red.svg)](#claude-code-技能)
 [![REST Endpoints](https://img.shields.io/badge/REST_Endpoints-19-blue.svg)](#rest-api-与仪表盘)
-[![Monitored Targets](https://img.shields.io/badge/Monitored_Targets-337+-teal.svg)](#1-多源异步采集引擎)
+[![Monitored Targets](https://img.shields.io/badge/Monitored_Targets-333+-teal.svg)](#1-多源异步采集引擎)
 
 [摘要](#摘要) · [问题陈述](#问题陈述) · [形式化框架](#形式化框架) · [系统架构](#系统架构) · [核心创新](#核心创新) · [快速开始](#快速开始) · [CLI 参考](#cli-参考) · [REST API 与仪表盘](#rest-api-与仪表盘) · [MCP 服务器](#mcp-服务器) · [Claude Code 技能](#claude-code-技能) · [数据源](#数据源) · [生态系统](#生态系统) · [参考文献](#参考文献)
 
@@ -36,11 +36,11 @@
 
 ## 摘要
 
-AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**和**被动式监控**三重瓶颈。AI Dataset Radar 提出一种多源异步竞争情报引擎：通过 **aiohttp 全链路并发采集**覆盖 7 大数据源共 337+ 监控目标（86 HF orgs / 50 GitHub orgs / 71 博客 / 125 X 账户 / 5 Reddit / Papers with Code），通过**组织级水位线增量扫描**将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$，通过 **7 条异常检测规则**跨 4 类别实现从被动查看到主动告警的闭环。
+AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**和**被动式监控**三重瓶颈。AI Dataset Radar 提出一种多源异步竞争情报引擎：通过 **aiohttp 全链路并发采集**覆盖 6 大核心数据源共 333+ 监控目标（86 HF orgs / 50 GitHub orgs / 71 博客 / 126 X 账户 / 论文 arXiv + HF Papers / Reddit 社区），通过**组织级水位线增量扫描**将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$，通过 **7 条基于规则的异常检测**跨 4 类别实现从被动查看到主动告警的闭环。
 
 系统构建「**采集 -> 分析 -> 交叉关联 -> 异常检测 -> 告警分发**」的自动化情报管线，提供竞品矩阵、数据集谱系、组织关系图谱三维交叉分析能力，并以 Agent 原生方式暴露 MCP 19 工具 + REST 19 端点 + Skills 7 命令的完整接口层。
 
-> **AI Dataset Radar** 实现了一个多源异步竞争情报引擎，覆盖 86 个 HuggingFace 组织、50 个 GitHub 组织、71 个博客、125 个 X 账户、5 个 Reddit 社区以及 Papers with Code。系统特色包括组织级水位线增量扫描（将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$）、4 类别 7 条规则的异常检测，以及三维交叉分析（竞品矩阵、数据集谱系、组织关系图谱）。对外暴露 19 个 MCP 工具、19 个 REST 端点和 7 个 Claude Code Skills，实现 Agent 原生集成。
+> **AI Dataset Radar** 实现了一个多源异步竞争情报引擎，覆盖 86 个 HuggingFace 组织、50 个 GitHub 组织、71 个博客、126 个 X 账户、arXiv + HF Papers 论文源以及 Reddit 社区。系统特色包括组织级水位线增量扫描（将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$）、4 类别 7 条规则的异常检测告警，以及三维交叉分析（竞品矩阵、数据集谱系、组织关系图谱）。对外暴露 19 个 MCP 工具、19 个 REST 端点和 7 个 Claude Code Skills，实现 Agent 原生集成。
 
 ---
 
@@ -50,9 +50,9 @@ AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**
 
 | 根本性问题 | 形式化定义 | 传统方法的局限 | Radar 的方法 |
 |:---|:---|:---|:---|
-| **信息不对称** | 竞争对手的数据发布分散于 HF / GitHub / 博客 / 论文 / 社交媒体，无单一视图 | RSS 订阅覆盖率 < 30%，手动浏览效率 $O(n)$ | 7 源 337+ 目标统一采集，aiohttp 全链路并发 |
+| **信息不对称** | 竞争对手的数据发布分散于 HF / GitHub / 博客 / 论文 / 社交媒体，无单一视图 | RSS 订阅覆盖率 < 30%，手动浏览效率 $O(n)$ | 6 大核心源 333+ 目标统一采集，aiohttp 全链路并发 |
 | **源碎片化** | 同一组织在不同平台发布不同粒度的信息，缺乏交叉关联 | 各平台独立监控，组织-数据集-论文关系断裂 | 竞品矩阵 + 数据集谱系 + 组织关系图谱三维交叉分析 |
-| **被动式监控** | 依赖人工定期检查，异常变化（突发大量发布、竞品异动）无法实时感知 | 日报/周报模式，延迟 1-7 天 | 7 条异常检测规则 × 4 类别，Email + Webhook 自动推送 |
+| **被动式监控** | 依赖人工定期检查，异常变化（数据源零产出、数量骤降、组织静默、爆发增长与新增/移除变化）无法及时感知 | 日报/周报模式，延迟 1-7 天 | 7 条基于规则的异常检测 × 4 类别，Email + Webhook 自动推送 |
 | **增量效率** | 全量扫描 API 配额消耗与总数据量成正比，无法提升至小时级频率 | 每次全量拉取，调用量 $\propto N$ | 组织级水位线增量扫描，调用量 $\propto \Delta N$ |
 
 > Radar 不是又一个 RSS 聚合器。它是面向 AI 训练数据生态的**主动式竞争情报系统**——多源采集、增量追踪、异常告警、Agent 原生集成，将「信息搜集」变为「情报输出」。
@@ -67,7 +67,7 @@ AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**
 
 $$I(t) = \bigcup_{s \in S} f_s(t, \Delta t)$$
 
-其中 $f_s: \mathbb{T} \times \mathbb{T} \to 2^{\mathcal{D}}$ 为源特定的采集函数，$\mathcal{D}$ 为结构化数据集元数据的全集。当前 $|S| = 7$，覆盖 $\sum_{s} |targets_s| = 337+$ 个监控目标。
+其中 $f_s: \mathbb{T} \times \mathbb{T} \to 2^{\mathcal{D}}$ 为源特定的采集函数，$\mathcal{D}$ 为结构化数据集元数据的全集。当前 $|S| = 6$，覆盖 $\sum_{s} |targets_s| = 333+$ 个监控目标。
 
 ### 水位线驱动增量扫描
 
@@ -77,22 +77,21 @@ $$W_{s,o}(t) = \max\left\{W_{s,o}(t-1),\ \max_{d \in D_{s,o}} \text{timestamp}(d
 
 增量扫描仅拉取水位线之后的数据：$D_{s,o}^{\Delta}(t) = \{d \in D_{s,o} \mid \text{timestamp}(d) > W_{s,o}(t-1)\}$。首次执行时 $W_{s,o}(0) = -\infty$，自动触发全量采集建立基线。API 调用量从 $O(|D|)$（全量）降至 $O(|D^{\Delta}|)$（增量），每个组织独立窗口避免慢源拖累快源。
 
-### 异常评分函数
+### 基于规则的异常检测
 
-异常评分函数对每条新增数据 $d$ 计算加权得分，触发告警阈值：
+`AlertManager`（`src/alerting.py`）针对每次扫描报告（并与上一期报告对比）执行 4 个类别、共 7 条可配置规则的异常检测：
 
-$$A(d) = \sum_{i=1}^{7} w_i \cdot r_i(d)$$
+| 类别 | 规则 | 级别 | 检测目标 |
+|:---|:---|:---|:---|
+| **零数据检测** | `zero_data` | `critical` | 任一数据源（datasets / GitHub / papers / blogs / Reddit）返回 0 条结果 |
+| **阈值波动** | `threshold_dataset_drop` | `warning` | 数据集总数较上期下降达到或超过配置比例（默认 30%） |
+| **阈值波动** | `threshold_org_silent` | `warning` | 上期活跃的组织在本期扫描中完全静默 |
+| **趋势信号** | `trend_breakthrough` | `info` | 数据集下载量跨过突破阈值 |
+| **趋势信号** | `trend_rapid_growth` | `info` | 数据集 7 天下载增幅达到或超过阈值（默认 200%） |
+| **结构变更** | `change_new_org` | `info` | 较上期首次出现新活跃组织 |
+| **结构变更** | `change_dataset_removed` | `warning` | 上期存在的数据集在本期扫描中缺失 |
 
-其中 $r_i(d) \in \{0, 1\}$ 为第 $i$ 条规则的二值判定，$w_i$ 为规则权重。7 条规则覆盖 4 个类别：
-
-| 类别 | 规则 | 检测目标 |
-|:---|:---|:---|
-| **Volume** | 突发大量发布 | 组织在 $\Delta t$ 内发布数量 > $\mu + k\sigma$ |
-| **Novelty** | 新进入者 | 此前未监控的组织首次出现 |
-| **Category** | 分类异动 | 某分类的数据集增速偏离历史趋势 |
-| **Cross-Source** | 跨源关联 | 同一组织在 $\geq 2$ 个平台同步活跃 |
-
-指纹去重函数 $\text{fingerprint}(d) = \text{hash}(source, org, id)$ 确保同一事件不重复告警。
+指纹去重函数 `sha256(f"{rule}:{title}")[:16]` 在 `dedup_hours`（默认 24 小时）窗口内抑制重复告警。
 
 ---
 
@@ -100,11 +99,10 @@ $$A(d) = \sum_{i=1}^{7} w_i \cdot r_i(d)$$
 
 ```mermaid
 flowchart TD
-    subgraph S[" 7 大数据源 · 337+ 监控目标"]
+    subgraph S[" 6 大核心数据源 · 333+ 监控目标"]
         direction LR
         S1["HuggingFace<br/>86 orgs"] ~~~ S2["GitHub<br/>50 orgs"] ~~~ S3["博客<br/>71 sources"]
-        S4["论文<br/>arXiv + HF"] ~~~ S5["X / Twitter<br/>125 accounts"] ~~~ S6["Reddit<br/>5 communities"]
-        S7["Papers with Code"]
+        S4["论文<br/>arXiv + HF"] ~~~ S5["X / Twitter<br/>126 accounts"] ~~~ S6["Reddit<br/>社区"]
     end
 
     S --> T["采集器<br/>aiohttp 异步 · 组织级水位线"]
@@ -137,7 +135,7 @@ flowchart TD
 
 | 层 | 模块 | 职责 |
 |:---|:---|:---|
-| **采集层** | Trackers · Watermark Manager | 7 源异步采集，组织级水位线增量扫描，Playwright 动态渲染 |
+| **采集层** | Trackers · Watermark Manager | 6 大核心源异步采集，组织级水位线增量扫描，Playwright 动态渲染 |
 | **分析层** | Classifiers · Trend Engine · Matrix Builder | 数据集分类、时序趋势计算、竞品矩阵构建 |
 | **交叉分析层** | Lineage · Org Graph · Competitive Matrix | 数据集谱系追踪、组织关系图谱、三维交叉关联 |
 | **检测层** | Anomaly Rules · Alert Engine | 7 条规则 × 4 类别异常检测，指纹去重，Email/Webhook 分发 |
@@ -151,17 +149,16 @@ flowchart TD
 
 ### 1. 多源异步采集引擎
 
-AI 训练数据的情报来源高度分散——实验室在 HuggingFace 发模型、在 GitHub 发代码、在博客写解读、在 X/Twitter 预告方向。Radar 通过 aiohttp 全链路并发覆盖 7 大数据源 337+ 监控目标：
+AI 训练数据的情报来源高度分散——实验室在 HuggingFace 发模型、在 GitHub 发代码、在博客写解读、在 X/Twitter 预告方向。Radar 通过 aiohttp 全链路并发覆盖 6 大核心数据源 333+ 监控目标：
 
 | 来源 | 数量 | 覆盖范围 |
 |:---|---:|:---|
-| **HuggingFace** | 86 orgs | 67 个实验室 + 27 个供应商（含机器人、欧洲、亚太） |
+| **HuggingFace** | 86 orgs | 67 个实验室 + 28 个供应商（去重 86 个 HF 组织，含机器人、欧洲、亚太） |
 | **博客** | 71 源 | 实验室 + 研究者 + 独立博客 + 数据供应商 |
 | **GitHub** | 50 orgs | AI 实验室 + 中国开源 + 机器人 + 数据供应商 |
 | **论文** | 2 源 | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **Papers with Code** | API | 数据集/榜单追踪，论文引用关系 |
-| **X/Twitter** | 125 账户 | 13 类别，CEO/Leaders + 研究者 + 机器人 |
-| **Reddit** | 5 社区 | MachineLearning、LocalLLaMA、dataset、deeplearning、LanguageTechnology |
+| **X/Twitter** | 126 账户 | 13 类别，CEO/Leaders + 研究者 + 机器人 |
+| **Reddit** | 6 社区 | MachineLearning、LanguageTechnology、LocalLLaMA、dataset、deeplearning、artificial |
 
 全异步架构，单次扫描可同时执行 500+ 并发请求，采集延迟由最慢源决定而非源数之和。Playwright 用于需要动态渲染的博客源。
 
@@ -195,14 +192,14 @@ python src/main_intel.py --full-scan --days 7       # 强制全量扫描（重�
 
 ### 4. 基于规则的异常检测与告警
 
-情报系统的核心闭环在于从「被动查看」转为「主动通知」。Radar 实现 $A(d) = \sum_i w_i \cdot r_i(d)$ 异常评分，7 条规则覆盖 4 类别：
+情报系统的核心闭环在于从「被动查看」转为「主动通知」。Radar 在 `src/alerting.py` 中实现 4 个类别共 7 条可配置异常检测规则：
 
-- **突发大量发布** — 组织在短时间内发布异常数量的数据集（Volume）
-- **新进入者** — 此前未监控的组织首次出现在情报视野（Novelty）
-- **分类异动** — 某分类的数据集数量突变，如 RLHF 类别激增（Category）
-- **跨源关联** — 同一组织在多个平台同步活跃，博客 + HF + GitHub（Cross-Source）
+- **零数据检测（`zero_data`）** — 任一数据源（datasets / GitHub / papers / blogs / Reddit）返回 0 条结果时触发严重告警
+- **阈值波动（`threshold_dataset_drop`、`threshold_org_silent`）** — 监测数据集数量大幅下滑与上期活跃组织静默
+- **趋势信号（`trend_breakthrough`、`trend_rapid_growth`）** — 识别跨过下载量突破阈值或 7 天高速增长的数据集
+- **结构变更（`change_new_org`、`change_dataset_removed`）** — 追踪较上期新出现的活跃组织及缺失数据集
 
-指纹去重避免重复告警，Email + Webhook 双通道分发。
+指纹去重（`sha256(f"{rule}:{title}")[:16]`）在 `dedup_hours` 窗口内避免重复告警，支持 Email + Webhook 双通道分发。
 
 ### 5. 时序持久化与趋势分析
 
@@ -358,7 +355,7 @@ python agent/api.py
 |:---|:---|:---|:---|
 | `/scan` | 运行扫描 + 自动生成 AI 分析报告 | 采集 | 是 |
 | `/brief` | 快速情报简报（5 条发现 + 行动建议） | 阅读 | 否 |
-| `/search 关键词` | 跨 7 源搜索（数据集/GitHub/论文/博客/X/Reddit/PwC） | 查询 | 否 |
+| `/search 关键词` | 跨源搜索（数据集/GitHub/论文/博客/X/Reddit） | 查询 | 否 |
 | `/diff` | 对比两次报告（新增/消失/变化） | 对比 | 否 |
 | `/deep-dive 目标` | 组织/数据集/分类深度分析 | 分析 | 否 |
 | `/recipe 数据集ID` | DataRecipe 逆向分析（成本/Schema/难度） | 深潜 | 是 |
@@ -387,13 +384,12 @@ python agent/api.py
 
 | 来源 | 数量 | 覆盖范围 |
 |:---|---:|:---|
-| **HuggingFace** | 86 orgs | 67 个实验室 + 27 个供应商（含机器人、欧洲、亚太） |
+| **HuggingFace** | 86 orgs | 67 个实验室 + 28 个供应商（去重 86 个 HF 组织，含机器人、欧洲、亚太） |
 | **博客** | 71 源 | 实验室 + 研究者 + 独立博客 + 数据供应商 |
 | **GitHub** | 50 orgs | AI 实验室 + 中国开源 + 机器人 + 数据供应商 |
 | **论文** | 2 源 | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **Papers with Code** | API | 数据集/榜单追踪，论文引用关系 |
-| **X/Twitter** | 125 账户 | 13 类别，CEO/Leaders + 研究者 + 机器人 |
-| **Reddit** | 5 社区 | MachineLearning、LocalLLaMA、dataset、deeplearning、LanguageTechnology |
+| **X/Twitter** | 126 账户 | 13 类别，CEO/Leaders + 研究者 + 机器人 |
+| **Reddit** | 6 社区 | MachineLearning、LanguageTechnology、LocalLLaMA、dataset、deeplearning、artificial |
 
 > 供应商分类、X 账户明细、数据集分类体系见 [数据源文档](docs/data-sources.md)。输出 JSON Schema 见 [输出规范](docs/schema.md)。
 
@@ -412,18 +408,18 @@ graph LR
     Synth --> Check["Check<br/>质量"]
     Label --> Check
     Check --> Audit["Audit<br/>审计"]
-    Crew["Crew<br/>协商引擎"]
+    Ensoul["Ensoul<br/>协商引擎"]
     Agent["Agent<br/>RL 框架"]
     ID["ID<br/>身份运行时"]
-    Crew -.->|能力定义| ID
-    ID -.->|身份 + 记忆| Crew
-    Crew -.->|轨迹 + 奖励| Agent
-    Agent -.->|优化策略| Crew
+    Ensoul -.->|能力定义| ID
+    ID -.->|身份 + 记忆| Ensoul
+    Ensoul -.->|轨迹 + 奖励| Agent
+    Agent -.->|优化策略| Ensoul
 
     style Radar fill:#0969da,color:#fff,stroke:#0969da
     style ID fill:#2da44e,color:#fff,stroke:#2da44e
     style Agent fill:#8b5cf6,color:#fff,stroke:#8b5cf6
-    style Crew fill:#1a1a2e,color:#e0e0e0,stroke:#444
+    style Ensoul fill:#1a1a2e,color:#e0e0e0,stroke:#444
     style Recipe fill:#1a1a2e,color:#e0e0e0,stroke:#444
     style Synth fill:#1a1a2e,color:#e0e0e0,stroke:#444
     style Label fill:#1a1a2e,color:#e0e0e0,stroke:#444
@@ -435,14 +431,14 @@ graph LR
 
 | 层 | 项目 | PyPI | 描述 | 仓库 |
 |:---|:---|:---|:---|:---|
-| 发现 | **Radar** | knowlyr-radar | 多源竞争情报 · 增量扫描 · 异常告警 | 当前项目 |
+| 发现 | **Radar** | ai-dataset-radar | 多源竞争情报 · 增量扫描 · 异常告警 | 当前项目 |
 | 分析 | **DataRecipe** | knowlyr-datarecipe | 逆向分析、Schema 提取、成本估算 | [GitHub](https://github.com/liuxiaotong/data-recipe) |
 | 生产 | **DataSynth** | knowlyr-datasynth | LLM 批量合成 | [GitHub](https://github.com/liuxiaotong/data-synth) |
 | 生产 | **DataLabel** | knowlyr-datalabel | 轻量标注 | [GitHub](https://github.com/liuxiaotong/data-label) |
 | 质量 | **DataCheck** | knowlyr-datacheck | 规则验证、重复检测、分布分析 | [GitHub](https://github.com/liuxiaotong/data-check) |
 | 审计 | **ModelAudit** | knowlyr-modelaudit | 蒸馏检测、模型指纹 | [GitHub](https://github.com/liuxiaotong/model-audit) |
-| 协商 | **Crew** | knowlyr-crew | 对抗式多智能体协商 · 持久记忆进化 · MCP 原生 | [GitHub](https://github.com/liuxiaotong/knowlyr-crew) |
-| 身份 | **knowlyr-id** | — | 身份系统 + AI 员工运行时 | [GitHub](https://github.com/liuxiaotong/knowlyr-id) |
+| 协商 | **Ensoul** | — | 对抗式多智能体协商 · 持久记忆进化 · MCP 原生 | [GitHub](https://github.com/liuxiaotong/ensoul) |
+| 身份 | **knowlyr-id** | — | 身份系统 + AI 员工运行时 | [id.knowlyr.com](https://id.knowlyr.com) |
 | Agent 训练 | **knowlyr-gym** | sandbox/recorder/reward/hub | Gymnasium 风格 RL 框架 · 过程奖励模型 · SFT/DPO/GRPO | [GitHub](https://github.com/liuxiaotong/knowlyr-gym) |
 
 > DataRecipe 联动详情（评分公式、输出结构、MCP 双服务配置）见 [DataRecipe 文档](docs/datarecipe.md)。
@@ -467,7 +463,7 @@ ruff format src/
 
 **测试覆盖**：36 个测试文件，999 个测试用例。
 
-**CI**：GitHub Actions 负责测试 / lint / 打包流程。定时任务（`daily.yml`）支持每日自动扫描。
+**CI**：GitHub Actions 在 PR 与推送时运行语法与入口脚本检查（`check.yml`），并通过定时工作流（`weekly-insights.yml`）执行每周情报周刊自动化生成。
 
 ### 情报周刊自动化
 
@@ -485,7 +481,6 @@ ruff format src/
 - **OSINT Techniques** — Bazzell, M., 2023. *Open Source Intelligence Techniques*. IntelTechniques — 多源情报采集方法论的参考来源
 - **HuggingFace Hub API** — HuggingFace, 2023. *Hub Python Library Documentation*. [huggingface.co/docs](https://huggingface.co/docs/huggingface_hub/) — 数据集元数据采集的核心 API
 - **Anomaly Detection** — Chandola, V. et al., 2009. *Anomaly Detection: A Survey.* ACM Computing Surveys, 41(3) — 异常检测规则设计的理论基础
-- **Papers with Code** — Stojnic, R. et al., 2020. *Papers with Code: Linking Papers with Code.* [paperswithcode.com](https://paperswithcode.com/) — 论文-数据集-榜单关联的数据源
 - **Incremental Processing** — Zaharia, M. et al., 2013. *Discretized Streams: Fault-Tolerant Streaming Computation at Scale.* SOSP '13 — 增量处理与水位线机制的工程参考
 - **Information Fusion** — Hall, D.L. & Llinas, J., 1997. *An Introduction to Multisensor Data Fusion.* Proceedings of the IEEE, 85(1) — 多源信息融合的理论框架
 

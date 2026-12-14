@@ -11,7 +11,7 @@ import json
 import math
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -119,6 +119,64 @@ def validate_config(config: dict) -> list[str]:
     return warnings
 
 
+LAB_CATEGORY_NAMES = {
+    "frontier_labs": "Frontier Labs（一线实验室）",
+    "emerging_labs": "Emerging Labs（新兴实验室）",
+    "research_labs": "Research Labs（研究机构）",
+    "china_opensource": "中国开源大模型",
+    "china_closedsource": "中国闭源大模型",
+    "global_emerging": "Global Emerging Labs（全球科技与新兴实验室）",
+    "asia_pacific": "Asia-Pacific Labs（亚太实验室）",
+    "european_research": "European Research（欧洲研究机构）",
+    "robotics_labs": "Robotics Labs（海外机器人与具身智能）",
+    "china_robotics": "中国机器人与具身智能",
+}
+
+
+def _resolve_period_bounds(period: dict | None) -> tuple[str | None, str | None]:
+    """Return (window_start, window_end) as YYYY-MM-DD strings when available."""
+    if not isinstance(period, dict):
+        return None, None
+    raw_start = period.get("start")
+    raw_end = period.get("end")
+    start_str = str(raw_start)[:10] if raw_start else None
+    end_str = str(raw_end)[:10] if raw_end else None
+    if not start_str and end_str and period.get("days"):
+        try:
+            end_dt = datetime.fromisoformat(end_str)
+            start_str = (end_dt - timedelta(days=int(period["days"]))).strftime("%Y-%m-%d")
+        except (ValueError, TypeError):
+            pass
+    return start_str, end_str
+
+
+def _format_hf_item_dates(item: dict, window_start: str | None = None) -> str:
+    """Format created_at and last_modified clearly so historical updates are not misread as new releases."""
+    created = str(item.get("created_at") or item.get("createdAt") or "")[:10]
+    modified = str(item.get("last_modified") or item.get("lastModified") or "")[:10]
+    activity_type = item.get("activity_type")
+    is_historical_update = bool(
+        (window_start and created and created < window_start)
+        or (activity_type == "updated" and created and modified and created != modified)
+    )
+
+    if created and modified:
+        if created == modified:
+            if window_start and created < window_start:
+                return f" (创建 {created}｜窗口外)"
+            return f" (发布 {created})"
+        if is_historical_update:
+            return f" (创建 {created}，本期更新 {modified}｜历史条目更新)"
+        return f" (创建 {created}，更新 {modified})"
+    if created:
+        if window_start and created < window_start:
+            return f" (创建 {created}｜窗口外)"
+        return f" (创建 {created})"
+    if modified:
+        return f" (更新 {modified})"
+    return ""
+
+
 def format_insights_prompt(
     all_datasets: list,
     blog_activity: list,
@@ -134,6 +192,7 @@ def format_insights_prompt(
     semantic_scholar_papers: list = None,
     gh_trending: dict = None,
     producthunt: dict = None,
+    period: dict = None,
 ) -> str:
     """Format data with analysis prompt for LLM consumption.
 
@@ -141,25 +200,28 @@ def format_insights_prompt(
     which will then perform the analysis using its native LLM capabilities.
     Surfaces all available intelligence data with full context.
     """
+    window_start, window_end = _resolve_period_bounds(period)
+
     lines = []
     lines.append("\n" + "=" * 60)
     lines.append("  AI Dataset Radar - 竞争情报分析材料")
     lines.append("=" * 60 + "\n")
+
+    if window_start and window_end:
+        lines.append(f"本期统计窗口：{window_start} 至 {window_end}\n")
 
     # ── Section 1: Lab Activity (org-by-org with datasets AND models) ──
     lines.append("## 一、AI Labs 动态（按组织）\n")
     labs = (lab_activity or {}).get("labs", {})
     has_lab_activity = False
 
-    category_names = {
-        "frontier_labs": "Frontier Labs（一线实验室）",
-        "emerging_labs": "Emerging Labs（新兴实验室）",
-        "research_labs": "Research Labs（研究机构）",
-        "china_opensource": "中国开源大模型",
-        "china_closedsource": "中国闭源大模型",
-    }
+    ordered_categories = list(LAB_CATEGORY_NAMES.items()) + [
+        (cat_key, cat_key.replace("_", " ").title())
+        for cat_key in labs
+        if cat_key not in LAB_CATEGORY_NAMES
+    ]
 
-    for cat_key, cat_display in category_names.items():
+    for cat_key, cat_display in ordered_categories:
         cat_data = labs.get(cat_key, {})
         # Filter to orgs with actual activity
         active_orgs = {k: v for k, v in cat_data.items() if v.get("datasets") or v.get("models")}
@@ -180,14 +242,11 @@ def format_insights_prompt(
                 ds_id = ds.get("id", "")
                 downloads = ds.get("downloads", 0)
                 likes = ds.get("likes", 0)
-                created = ds.get("created_at") or ds.get("createdAt") or ""
-                if created:
-                    created = created[:10]
                 desc = ds.get("description", "")
                 # Clean up description whitespace
                 if desc:
                     desc = " ".join(desc.split())[:300]
-                date_str = f" ({created})" if created else ""
+                date_str = _format_hf_item_dates(ds, window_start=window_start)
                 lines.append(f"- 📦 **{ds_id}**{date_str} downloads: {downloads:,}, likes: {likes}")
                 if desc:
                     lines.append(f"  {desc}")
@@ -231,9 +290,6 @@ def format_insights_prompt(
                 downloads = model.get("downloads", 0)
                 likes = model.get("likes", 0)
                 pipeline = model.get("pipeline_tag", "")
-                created = model.get("created_at") or model.get("createdAt") or ""
-                if created:
-                    created = created[:10]
                 model_tags = model.get("tags", [])
                 # Extract meaningful tags for models
                 meaningful = [
@@ -252,7 +308,7 @@ def format_insights_prompt(
                         "pytorch_model_hub_mixin",
                     )
                 ][:6]
-                model_date_str = f" ({created})" if created else ""
+                model_date_str = _format_hf_item_dates(model, window_start=window_start)
                 lines.append(
                     f"- 🤖 **{model_id}**{model_date_str} downloads: {downloads:,}, likes: {likes}, pipeline: {pipeline}"
                 )
@@ -290,13 +346,10 @@ def format_insights_prompt(
             for ds in ds_list:
                 ds_id = ds.get("id", "")
                 downloads = ds.get("downloads", 0)
-                created = ds.get("created_at") or ds.get("createdAt") or ""
-                if created:
-                    created = created[:10]
                 desc = ds.get("description", "")
                 if desc:
                     desc = " ".join(desc.split())[:300]
-                date_str = f" ({created})" if created else ""
+                date_str = _format_hf_item_dates(ds, window_start=window_start)
                 lines.append(f"- 📦 **{ds_id}**{date_str} downloads: {downloads:,}")
                 if desc:
                     lines.append(f"  {desc}")
@@ -624,20 +677,23 @@ def format_insights_prompt(
     lines.append("=" * 60)
     lines.append("  分析要求")
     lines.append("=" * 60 + "\n")
-    lines.append("""背景：你是 AI 训练数据行业的竞争情报分析师。读者是一家数据服务公司的管理层，需要从以上数据中获取可执行的商业洞察。
+    lines.append("""背景：你是 AI 训练数据行业的竞争情报分析师。报告面向 AI 实验室、投资人与潜在员工公开发布，需要客观、专业、有洞察力的行业分析。
 
-注意：上方数据中，数据集和模型名称后的括号内日期为发布/更新时间（YYYY-MM-DD），论文标题后的括号内日期为发表时间。请在分析中引用具体日期。
+注意：
+1. 上方数据中，HuggingFace 数据集和模型名称后已明确区分「发布/创建日期」与「本期更新日期」，论文标题后的括号内日期为发表时间。
+2. 标注「历史条目更新」或创建日期早于本期统计窗口的条目，仅因仓库元数据或文件更新进入扫描，不得当作本期新发布写进标题或 P0 头条；如需提及，须明确区分原发布日期与本期更新内容。
+3. 严禁内部 BD/销售/管理层备忘录口吻（如“仍需客户访谈验证”“尚未形成采购需求”“不宜大规模招募专家”“先从某窄任务试点”），也不要自述采集或扫描过程（如“扫描材料中的”“所给数据卡摘要不足以确认”“窗口外扫描下载量”）。
 
 请提供以下分析：
 
 ### 1. 关键发现（Key Findings）
-- 本周最值得关注的 3-5 个事件（数据集发布、模型动态、工具更新），标注具体日期，逐条说明原因和商业意义
+- 本期统计窗口内最值得关注的 3-5 个新发布或实质性进展（数据集发布、模型动态、工具更新），标注具体日期，逐条说明事实与行业意义
 - 按时间顺序排列，突出最新动态
-- 特别关注：新发布的高价值训练数据集、RLHF/对齐相关动态、合成数据方向
+- 特别关注：新发布的高价值训练数据集、RLHF/对齐相关动态、合成数据与评测方向
 
 ### 2. 组织动态图谱
 - 各 AI Lab 本周的数据策略动向（发了什么数据集？训练了什么模型？模型需要什么类型的数据？）
-- 数据供应商竞品的最新动作（产品发布、开源工具、技术博客传递的信号）
+- 数据供应商的最新动作（产品发布、开源工具、技术博客传递的信号）
 - 中国 vs 海外 AI Labs 的数据布局差异
 
 ### 3. 数据需求信号
@@ -645,16 +701,15 @@ def format_insights_prompt(
 - 从论文方向看：学术界在探索什么新的数据方法论？（如新的标注范式、合成数据技术、数据质量评估）
 - 从博客和 GitHub 看：数据工具链有什么新趋势？
 
-### 4. 行动建议
-- 针对数据服务公司，本周有哪些值得跟进的机会？
-- 有哪些值得警惕的竞争威胁？
-- 建议优先关注的数据类型或技术方向
+### 4. 行业观察与建议
+- 面向 AI 实验室与数据团队，本周有哪些值得持续关注的方向与供给瓶颈？
+- 哪些数据类型、评测范式或技术路线正在形成共识？
 
 ### 5. 时间线（Timeline）
 - 按日期列出本周重要事件时间线（数据集发布、模型发布、论文发表）
 - 标注日期和关联组织
 
-请用中文回答。分析应该具体、可执行，避免泛泛而谈。引用具体的数据集名称、组织名称、论文标题和日期。
+请用中文回答。分析应该具体、准确、面向公开专业读者，避免泛泛而谈。引用具体的数据集名称、组织名称、论文标题和日期。
 """)
 
     return "\n".join(lines)
@@ -2173,6 +2228,7 @@ async def async_main(args):
                 semantic_scholar_papers=semantic_scholar_papers,
                 gh_trending=gh_trending,
                 producthunt=producthunt,
+                period=all_data.get("period"),
             )
             if window is not None:
                 insights_content = (
@@ -2828,6 +2884,7 @@ async def run_intel_scan(
                 semantic_scholar_papers=semantic_scholar_papers,
                 gh_trending=gh_trending,
                 producthunt=producthunt,
+                period=all_data.get("period"),
             )
 
             insights_prompt_path = reports_dir / f"intel_report_{date_str}_insights_prompt.md"

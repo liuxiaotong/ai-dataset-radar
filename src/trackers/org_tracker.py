@@ -101,6 +101,18 @@ class OrgTracker:
         except ValueError:
             return None
 
+    def _populate_item_timestamps(self, item: dict, cutoff: datetime) -> None:
+        """Normalize created_at / last_modified and distinguish new vs updated items."""
+        created = item.get("createdAt") or item.get("created_at") or ""
+        modified = item.get("lastModified") or item.get("last_modified") or ""
+        item["created_at"] = created
+        item["last_modified"] = modified
+        created_dt = self._parse_timestamp(created)
+        if created_dt is not None:
+            item["activity_type"] = "new" if created_dt >= cutoff else "updated"
+        elif modified:
+            item["activity_type"] = "updated"
+
     async def _request_with_retry(
         self, url: str, params: dict, cache_key: str, description: str, max_retries: int = 3
     ) -> list[dict]:
@@ -221,9 +233,8 @@ class OrgTracker:
             for ds in datasets:
                 ds["_org"] = org_name
                 ds["_hf_id"] = hf_id
-                ds["created_at"] = ds.get("createdAt", "")
-                ds["last_modified"] = ds.get("lastModified", "")
-                modified = ds.get("lastModified", "")
+                self._populate_item_timestamps(ds, cutoff)
+                modified = ds["last_modified"]
                 if modified:
                     try:
                         mod_date = datetime.fromisoformat(modified.replace("Z", "+00:00"))
@@ -243,9 +254,8 @@ class OrgTracker:
             for model in models:
                 model["_org"] = org_name
                 model["_hf_id"] = hf_id
-                model["created_at"] = model.get("createdAt", "")
-                model["last_modified"] = model.get("lastModified", "")
-                modified = model.get("lastModified", "")
+                self._populate_item_timestamps(model, cutoff)
+                modified = model["last_modified"]
                 if modified:
                     try:
                         mod_date = datetime.fromisoformat(modified.replace("Z", "+00:00"))
@@ -351,9 +361,8 @@ class OrgTracker:
                     for ds in datasets:
                         ds["_vendor"] = vendor_name
                         ds["_hf_id"] = hf_id
-                        ds["created_at"] = ds.get("createdAt", "")
-                        ds["last_modified"] = ds.get("lastModified", "")
-                        modified = ds.get("lastModified", "")
+                        self._populate_item_timestamps(ds, cutoff)
+                        modified = ds["last_modified"]
                         if modified:
                             try:
                                 mod_date = datetime.fromisoformat(modified.replace("Z", "+00:00"))
