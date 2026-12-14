@@ -6,12 +6,12 @@
 
 | 来源 | 数量 | 覆盖 |
 |------|-----:|------|
-| **HuggingFace** | 86 orgs | 67 Labs + 27 供应商（含机器人、欧洲、亚太） |
+| **HuggingFace** | 86 orgs | 67 Labs + 28 供应商（去重 86 个 HF 组织，含机器人、欧洲、亚太） |
 | **博客** | 71 源 | 实验室 + 研究者 + 独立博客 + 数据供应商 |
 | **GitHub** | 50 orgs | AI Labs + 中国开源 + 机器人 + 数据供应商 |
 | **论文** | 2 源 | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **X/Twitter** | 125 账户 | 13 类别，CEO/Leaders + 研究者 + 机器人 |
-| **Reddit** | 5 社区 | MachineLearning、LocalLLaMA、dataset、deeplearning、LanguageTechnology |
+| **X/Twitter** | 126 账户 | 13 类别，CEO/Leaders + 研究者 + 机器人 |
+| **Reddit** | 6 社区 | MachineLearning、LanguageTechnology、LocalLLaMA、dataset、deeplearning、artificial |
 
 ## 数据供应商分类
 
@@ -25,7 +25,7 @@
 
 ## X/Twitter 监控账户
 
-通过自托管 RSSHub（推荐）或 X API v2 监控 125 个账户。多 RSSHub 实例自动 fallback + 连续失败阈值保护。
+通过自托管 RSSHub（推荐）或 X API v2 监控 126 个账户。多 RSSHub 实例自动 fallback + 连续失败阈值保护。
 
 | 类别 | 数量 | 代表账户 |
 |------|-----:|----------|

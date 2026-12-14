@@ -14,6 +14,20 @@ from analyzers.data_type_classifier import DataType, DataTypeClassifier
 from trackers.blog_tracker import map_blog_to_vendor
 
 
+LAB_CATEGORIES = [
+    ("frontier_labs", "Frontier Labs（一线实验室）", "Frontier Labs"),
+    ("emerging_labs", "Emerging Labs（新兴实验室）", "Emerging Labs"),
+    ("research_labs", "Research Labs（研究机构）", "Research Labs"),
+    ("china_opensource", "中国开源大模型", "中国开源大模型"),
+    ("china_closedsource", "中国闭源大模型", "中国闭源大模型"),
+    ("global_emerging", "Global Emerging Labs（全球科技与新兴实验室）", "Global Emerging Labs"),
+    ("asia_pacific", "Asia-Pacific Labs（亚太实验室）", "Asia-Pacific Labs"),
+    ("european_research", "European Research（欧洲研究机构）", "European Research"),
+    ("robotics_labs", "Robotics Labs（海外机器人与具身智能）", "Robotics Labs"),
+    ("china_robotics", "中国机器人与具身智能", "中国机器人与具身智能"),
+]
+
+
 class IntelReportGenerator:
     """Generate competitive intelligence reports."""
 
@@ -252,23 +266,36 @@ class IntelReportGenerator:
         return lines
 
     def _generate_labs_section(self, lab_activity: dict) -> list[str]:
-        """Generate US AI Labs section."""
+        """Generate AI Labs section covering all watched org categories."""
         lines = []
-        lines.append("## 🔬 美国 AI Labs 动态")
+        lines.append("## 🔬 AI Labs 动态")
         lines.append("")
 
         labs = lab_activity.get("labs", {})
         limit = self.limits.get("labs_per_category", 10)
+        known_keys = {k for k, _, _ in LAB_CATEGORIES}
+        ordered = [(k, title) for k, title, _ in LAB_CATEGORIES] + [
+            (k, k.replace("_", " ").title())
+            for k in labs
+            if k not in known_keys
+        ]
 
-        # Frontier Labs
-        frontier = labs.get("frontier_labs", {})
-        if frontier:
-            lines.append("### Frontier Labs（一线实验室）")
+        has_any = False
+        for cat_key, cat_title in ordered:
+            cat_orgs = labs.get(cat_key, {})
+            if not cat_orgs:
+                continue
+            has_any = True
+            lines.append(f"### {cat_title}")
             lines.append("")
-            lines.append("| 机构 | 本周数据集 | 本周模型 | 代表内容 |")
-            lines.append("|------|-----------|---------|---------|")
+            if cat_key == "frontier_labs":
+                lines.append("| 机构 | 本周数据集 | 本周模型 | 代表内容 |")
+                lines.append("|------|-----------|---------|---------|")
+            else:
+                lines.append("| 机构 | 数据集 | 模型 | 代表内容 |")
+                lines.append("|------|--------|------|---------|")
 
-            for org_name, org_data in list(frontier.items())[:limit]:
+            for org_name, org_data in list(cat_orgs.items())[:limit]:
                 ds_count = len(org_data.get("datasets", []))
                 model_count = len(org_data.get("models", []))
 
@@ -286,60 +313,21 @@ class IntelReportGenerator:
             lines.append("")
 
             # Details for frontier labs with datasets
-            for org_name, org_data in list(frontier.items())[:5]:
-                if org_data.get("datasets"):
-                    org_display = org_name.replace("_", " ").title()
-                    lines.append(f"**{org_display}** 数据集:")
-                    for ds in org_data["datasets"][:3]:
-                        ds_id = ds.get("id", "Unknown")
-                        ds_name = ds_id.split("/")[-1] if "/" in ds_id else ds_id
-                        downloads = ds.get("downloads", 0)
-                        lines.append(
-                            f"- [{ds_name}](https://huggingface.co/datasets/{ds_id}) ({downloads:,} downloads)"
-                        )
-                    lines.append("")
+            if cat_key == "frontier_labs":
+                for org_name, org_data in list(cat_orgs.items())[:5]:
+                    if org_data.get("datasets"):
+                        org_display = org_name.replace("_", " ").title()
+                        lines.append(f"**{org_display}** 数据集:")
+                        for ds in org_data["datasets"][:3]:
+                            ds_id = ds.get("id", "Unknown")
+                            ds_name = ds_id.split("/")[-1] if "/" in ds_id else ds_id
+                            downloads = ds.get("downloads", 0)
+                            lines.append(
+                                f"- [{ds_name}](https://huggingface.co/datasets/{ds_id}) ({downloads:,} downloads)"
+                            )
+                        lines.append("")
 
-        # Emerging Labs
-        emerging = labs.get("emerging_labs", {})
-        if emerging:
-            lines.append("### Emerging Labs（新兴实验室）")
-            lines.append("")
-            lines.append("| 机构 | 数据集 | 模型 | 代表内容 |")
-            lines.append("|------|--------|------|---------|")
-
-            for org_name, org_data in list(emerging.items())[:limit]:
-                ds_count = len(org_data.get("datasets", []))
-                model_count = len(org_data.get("models", []))
-                rep = ""
-                if org_data.get("datasets"):
-                    rep = org_data["datasets"][0].get("id", "").split("/")[-1][:30]
-
-                org_display = org_name.replace("_", " ").title()
-                lines.append(f"| {org_display} | {ds_count} | {model_count} | {rep} |")
-
-            lines.append("")
-
-        # Research Labs
-        research = labs.get("research_labs", {})
-        if research:
-            lines.append("### Research Labs（研究机构）")
-            lines.append("")
-            lines.append("| 机构 | 数据集 | 模型 | 代表内容 |")
-            lines.append("|------|--------|------|---------|")
-
-            for org_name, org_data in list(research.items())[:limit]:
-                ds_count = len(org_data.get("datasets", []))
-                model_count = len(org_data.get("models", []))
-                rep = ""
-                if org_data.get("datasets"):
-                    rep = org_data["datasets"][0].get("id", "").split("/")[-1][:30]
-
-                org_display = org_name.replace("_", " ").title()
-                lines.append(f"| {org_display} | {ds_count} | {model_count} | {rep} |")
-
-            lines.append("")
-
-        if not frontier and not emerging and not research:
+        if not has_any:
             lines.append("本周无监控目标的新活动")
             lines.append("")
 
@@ -774,13 +762,15 @@ class IntelReportGenerator:
         lines.append("=" * 60)
         lines.append("")
 
-        # Labs summary
+        # Labs summary (cover all watched_orgs categories + any dynamic extras)
         labs = lab_activity.get("labs", {})
-        for category, category_name in [
-            ("frontier_labs", "Frontier Labs"),
-            ("emerging_labs", "Emerging Labs"),
-            ("research_labs", "Research Labs"),
-        ]:
+        known_keys = {k for k, _, _ in LAB_CATEGORIES}
+        console_categories = [(k, short_name) for k, _, short_name in LAB_CATEGORIES] + [
+            (k, k.replace("_", " ").title())
+            for k in labs
+            if k not in known_keys
+        ]
+        for category, category_name in console_categories:
             cat_data = labs.get(category, {})
             active = [k for k, v in cat_data.items() if v.get("datasets") or v.get("models")]
             if active:

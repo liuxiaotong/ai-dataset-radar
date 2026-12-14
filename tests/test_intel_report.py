@@ -247,7 +247,7 @@ class TestGenerateEmptyData:
             papers=[],
         )
         assert "本周摘要" in report
-        assert "美国 AI Labs 动态" in report
+        assert "AI Labs 动态" in report
         assert "数据供应商动态" in report
         assert "高价值数据集" in report
         assert "相关论文" in report

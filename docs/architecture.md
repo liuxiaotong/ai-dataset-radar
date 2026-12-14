@@ -42,7 +42,7 @@ ai-dataset-radar/
 │   ├── recipe.md              # /recipe — DataRecipe 逆向分析
 │   └── radar.md               # /radar — 通用情报助手
 ├── mcp_server/                 # MCP 服务
-├── .github/workflows/ci.yml    # CI：ruff lint + pytest
+├── .github/workflows/check.yml # CI：语法与入口脚本检查
 ├── Dockerfile                  # 容器镜像（含 Playwright）
 ├── docker-compose.yml          # scan + api 服务编排
 ├── config.yaml                 # 监控配置（组织/供应商/博客/关键词）
