@@ -110,8 +110,21 @@ def generate_insights(prompt: str, model: str = None, api_key: str = None) -> st
         provider = "openai_compatible"
 
     if provider == "openai_compatible":
-        return _generate_openai_compatible(prompt, model, api_key)
-    return _generate_anthropic(prompt, model, api_key)
+        result = _generate_openai_compatible(prompt, model, api_key)
+        if result is not None:
+            return result
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            logger.warning("OpenAI-compatible route failed; falling back to configured Anthropic route")
+            return _generate_anthropic(prompt, model=None, api_key=None)
+        return None
+
+    result = _generate_anthropic(prompt, model, api_key)
+    if result is not None:
+        return result
+    if os.environ.get("SENTINEL_CODEX_API_KEY"):
+        logger.warning("Anthropic route failed; falling back to configured OpenAI-compatible route")
+        return _generate_openai_compatible(prompt, model=None, api_key=None)
+    return None
 
 
 def _generate_anthropic(prompt: str, model: str = None, api_key: str = None) -> str | None:
@@ -197,9 +210,9 @@ def _generate_openai_compatible(
     logger.info("Generating insights via %s %s ...", provider_name, model)
 
     try:
-        if base_url:
+        if _is_sentinel_key(api_key):
             result = _post_openai_chat_completion(
-                base_url=base_url,
+                base_url=base_url or DEFAULT_SENTINEL_OPENAI_BASE_URL,
                 api_key=api_key,
                 model=model,
                 system_prompt=SYSTEM_PROMPT,
@@ -209,7 +222,10 @@ def _generate_openai_compatible(
         else:
             from openai import OpenAI
 
-            client = OpenAI(api_key=api_key)
+            client_kwargs = {"api_key": api_key}
+            if base_url:
+                client_kwargs["base_url"] = base_url
+            client = OpenAI(**client_kwargs)
             response = client.chat.completions.create(
                 model=model,
                 max_tokens=MAX_TOKENS,

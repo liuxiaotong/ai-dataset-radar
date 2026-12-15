@@ -76,6 +76,52 @@ class GitHubTracker:
 
     BASE_URL = "https://api.github.com"
 
+    VENDOR_ORG_GROUPS = ("data_vendors", "data_vendors_extended")
+    LAB_ORG_GROUPS = (
+        "ai_labs",
+        "china_labs",
+        "global_tech",
+        "robotics",
+        "research_extended",
+    )
+
+    @classmethod
+    def _collect_org_groups(cls, orgs_cfg: dict, sources_github: dict) -> tuple[list[str], list[str]]:
+        """Collect all configured vendor and lab GitHub orgs without silently dropping groups."""
+        vendor_orgs: list[str] = []
+        lab_orgs: list[str] = []
+        seen_vendors: set[str] = set()
+        seen_labs: set[str] = set()
+
+        def _extend(target: list[str], seen: set[str], items) -> None:
+            if not isinstance(items, list):
+                return
+            for org in items:
+                if isinstance(org, str):
+                    org_name = org.strip()
+                    if org_name and org_name not in seen:
+                        seen.add(org_name)
+                        target.append(org_name)
+
+        if isinstance(orgs_cfg, dict):
+            for group in cls.VENDOR_ORG_GROUPS:
+                _extend(vendor_orgs, seen_vendors, orgs_cfg.get(group))
+            for group in cls.LAB_ORG_GROUPS:
+                _extend(lab_orgs, seen_labs, orgs_cfg.get(group))
+            known = set(cls.VENDOR_ORG_GROUPS) | set(cls.LAB_ORG_GROUPS)
+            for group, items in orgs_cfg.items():
+                if group in known or not isinstance(items, list):
+                    continue
+                if "vendor" in str(group).lower():
+                    _extend(vendor_orgs, seen_vendors, items)
+                else:
+                    _extend(lab_orgs, seen_labs, items)
+
+        if not vendor_orgs and not lab_orgs:
+            _extend(lab_orgs, seen_labs, (sources_github or {}).get("watch_orgs"))
+
+        return vendor_orgs, lab_orgs
+
     def __init__(self, config: dict, http_client: AsyncHTTPClient = None):
         """Initialize GitHub tracker.
 
@@ -107,9 +153,11 @@ class GitHubTracker:
         # Use shared async HTTP client (create one if not provided)
         self._http = http_client or AsyncHTTPClient()
 
-        # Get org lists from config
-        self.vendor_orgs = github_config.get("orgs", {}).get("data_vendors", [])
-        self.lab_orgs = github_config.get("orgs", {}).get("ai_labs", [])
+        # Get all configured org groups (vendors + labs/china/global_tech/robotics/research_extended)
+        self.vendor_orgs, self.lab_orgs = self._collect_org_groups(
+            github_config.get("orgs", {}),
+            sources_github,
+        )
 
         # Get relevance keywords from config (sources.github.relevance_keywords)
         self.relevance_keywords = (
@@ -442,16 +490,16 @@ class GitHubTracker:
         Returns:
             Dict with vendor and lab activities.
         """
-        all_orgs = list(set(self.vendor_orgs + self.lab_orgs))
+        all_orgs = list(dict.fromkeys(self.vendor_orgs + self.lab_orgs))
         logger.info("  Tracking %s total GitHub orgs...", len(all_orgs))
 
         all_results = await self._fetch_orgs_parallel(
             all_orgs, days, org_watermarks=org_watermarks
         )
 
-        # Split back into vendor vs lab
+        # Split back into vendor vs lab (avoid duplicating any org listed in both)
         vendor_set = set(self.vendor_orgs)
-        lab_set = set(self.lab_orgs)
+        lab_set = set(self.lab_orgs) - vendor_set
 
         return {
             "vendors": [r for r in all_results if r["org"] in vendor_set],

@@ -1,7 +1,8 @@
 """HuggingFace Daily Papers scraper for early dataset discovery."""
 
+import asyncio
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from bs4 import BeautifulSoup
@@ -58,55 +59,103 @@ class HFPapersScraper:
         self.days = days
         self._http = http_client or AsyncHTTPClient()
 
-    async def fetch(self) -> list[dict]:
-        """Fetch papers from HuggingFace Daily Papers.
+    async def fetch(self, end_date: date | str | None = None) -> list[dict]:
+        """Fetch papers from HuggingFace Daily Papers across the configured lookback window.
+
+        Args:
+            end_date: Optional inclusive anchor date (YYYY-MM-DD or date) to walk backward from.
+                Defaults to today (UTC).
 
         Returns:
             List of paper information dictionaries.
         """
         papers = []
 
-        # Try API first
-        api_papers = await self._fetch_from_api()
+        # Try API first (across configured `self.days` dates)
+        api_papers = await self._fetch_from_api(end_date=end_date)
         if api_papers:
             papers.extend(api_papers)
 
-        # Supplement with page scraping if needed
-        if len(papers) < self.limit:
+        # Supplement with page scraping only for live scans when API returned fewer than limit
+        if end_date is None and len(papers) < self.limit:
             page_papers = await self._fetch_from_page()
             seen_ids = {p["id"] for p in papers}
             for paper in page_papers:
                 if paper["id"] not in seen_ids:
                     papers.append(paper)
-                    if len(papers) >= self.limit:
-                        break
+                    seen_ids.add(paper["id"])
 
-        # Filter for dataset-related papers and mark them
+        # Filter for dataset-related papers and mark them across the full window
         for paper in papers:
             paper["is_dataset_paper"] = self._is_dataset_related(paper)
 
+        # Rank across all fetched days so day 0 does not crowd out days 1..days-1
+        papers.sort(
+            key=lambda p: (
+                1 if p.get("is_dataset_paper") else 0,
+                p.get("upvotes") or 0,
+                p.get("published_at") or "",
+            ),
+            reverse=True,
+        )
+
         return papers[: self.limit]
 
-    async def _fetch_from_api(self) -> list[dict]:
-        """Fetch papers from HuggingFace API.
+    @staticmethod
+    def _resolve_anchor_date(end_date: date | str | None) -> date:
+        if isinstance(end_date, datetime):
+            return end_date.date()
+        if isinstance(end_date, date):
+            return end_date
+        if isinstance(end_date, str) and end_date.strip():
+            return date.fromisoformat(end_date.strip()[:10])
+        return datetime.now(timezone.utc).date()
+
+    async def _fetch_from_api(self, end_date: date | str | None = None) -> list[dict]:
+        """Fetch papers from HuggingFace Daily Papers API across `self.days` dates.
 
         Returns:
-            List of parsed paper dictionaries.
+            List of deduplicated parsed paper dictionaries.
         """
         try:
-            data = await self._http.get_json(self.PAPERS_API)
+            anchor = self._resolve_anchor_date(end_date)
+            lookback = max(1, int(self.days or 1))
+            date_strs = [(anchor - timedelta(days=offset)).isoformat() for offset in range(lookback)]
 
-            if data is None:
-                return []
+            sem = asyncio.Semaphore(5)
 
-            papers = []
+            async def _fetch_day(day_str: str):
+                async with sem:
+                    return await self._http.get_json(self.PAPERS_API, params={"date": day_str})
 
-            for item in data:
-                parsed = self._parse_api_paper(item)
-                if parsed:
-                    papers.append(parsed)
+            day_results = await asyncio.gather(
+                *[_fetch_day(d) for d in date_strs],
+                return_exceptions=True,
+            )
 
-            return papers
+            by_id: dict[str, dict] = {}
+            for day_res in day_results:
+                if isinstance(day_res, Exception) or not isinstance(day_res, list):
+                    continue
+                for item in day_res:
+                    parsed = self._parse_api_paper(item)
+                    if not parsed or not parsed.get("id"):
+                        continue
+                    pid = parsed["id"]
+                    prev = by_id.get(pid)
+                    if prev is None or (parsed.get("upvotes", 0) > prev.get("upvotes", 0)):
+                        by_id[pid] = parsed
+
+            # Fallback to default endpoint if all dated queries returned nothing (e.g. weekend)
+            if not by_id and end_date is None:
+                data = await self._http.get_json(self.PAPERS_API)
+                if isinstance(data, list):
+                    for item in data:
+                        parsed = self._parse_api_paper(item)
+                        if parsed and parsed.get("id") and parsed["id"] not in by_id:
+                            by_id[parsed["id"]] = parsed
+
+            return list(by_id.values())
 
         except Exception as e:
             logger.info("Error parsing HF papers API response: %s", e)
@@ -159,13 +208,25 @@ class HFPapersScraper:
                 except (ValueError, TypeError):
                     published_at = None
 
+            org_obj = item.get("organization") or paper.get("organization") or {}
+            organization = ""
+            if isinstance(org_obj, dict):
+                organization = str(org_obj.get("fullname") or org_obj.get("name") or "").strip()
+            elif isinstance(org_obj, str):
+                organization = org_obj.strip()
+            affiliations = [organization] if organization else []
+            summary = paper.get("summary", "") or item.get("summary", "") or ""
+
             return {
                 "source": "hf_papers",
                 "id": arxiv_id,
                 "arxiv_id": arxiv_id,
-                "title": paper.get("title", ""),
-                "summary": paper.get("summary", ""),
-                "authors": [a.get("name", "") for a in paper.get("authors", [])],
+                "title": paper.get("title", "") or item.get("title", ""),
+                "summary": summary,
+                "abstract": summary,
+                "authors": [a.get("name", "") for a in paper.get("authors", []) if a.get("name")],
+                "organization": organization,
+                "affiliations": affiliations,
                 "upvotes": item.get("paper", {}).get("upvotes", 0),
                 "comments": item.get("numComments", 0),
                 "published_at": published_at.isoformat() if published_at else None,

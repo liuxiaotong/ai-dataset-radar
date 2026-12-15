@@ -224,6 +224,8 @@ class OrgTracker:
 
         fetch_results = await asyncio.gather(*fetch_tasks, return_exceptions=True)
         min_dt = self._parse_timestamp(min_timestamp)
+        seen_ds_ids: set[str] = set()
+        seen_model_ids: set[str] = set()
 
         for i, hf_id in enumerate(hf_id_list):
             ds_result = fetch_results[i * 2]
@@ -231,6 +233,9 @@ class OrgTracker:
 
             datasets = ds_result if not isinstance(ds_result, Exception) else []
             for ds in datasets:
+                ds_id = ds.get("id")
+                if ds_id and ds_id in seen_ds_ids:
+                    continue
                 ds["_org"] = org_name
                 ds["_hf_id"] = hf_id
                 self._populate_item_timestamps(ds, cutoff)
@@ -243,15 +248,24 @@ class OrgTracker:
                             break
                         if mod_naive >= cutoff:
                             org_data["datasets"].append(ds)
+                            if ds_id:
+                                seen_ds_ids.add(ds_id)
                         else:
                             break
                     except (ValueError, TypeError):
                         org_data["datasets"].append(ds)
+                        if ds_id:
+                            seen_ds_ids.add(ds_id)
                 else:
                     org_data["datasets"].append(ds)
+                    if ds_id:
+                        seen_ds_ids.add(ds_id)
 
             models = model_result if not isinstance(model_result, Exception) else []
             for model in models:
+                model_id = model.get("id")
+                if model_id and model_id in seen_model_ids:
+                    continue
                 model["_org"] = org_name
                 model["_hf_id"] = hf_id
                 self._populate_item_timestamps(model, cutoff)
@@ -264,10 +278,14 @@ class OrgTracker:
                             break
                         if mod_naive >= cutoff:
                             org_data["models"].append(model)
+                            if model_id:
+                                seen_model_ids.add(model_id)
                         else:
                             break
                     except (ValueError, TypeError):
                         org_data["models"].append(model)
+                        if model_id:
+                            seen_model_ids.add(model_id)
 
         if org_data["datasets"] or org_data["models"]:
             return (category, org_name, org_data)
@@ -356,9 +374,13 @@ class OrgTracker:
                 }
                 min_ts = org_watermarks.get(vendor_name) if org_watermarks else None
                 min_dt = self._parse_timestamp(min_ts) if min_ts else None
+                seen_vendor_ds: set[str] = set()
                 for hf_id in vendor_info["hf_ids"]:
                     datasets = await self._fetch_org_datasets(hf_id)
                     for ds in datasets:
+                        ds_id = ds.get("id")
+                        if ds_id and ds_id in seen_vendor_ds:
+                            continue
                         ds["_vendor"] = vendor_name
                         ds["_hf_id"] = hf_id
                         self._populate_item_timestamps(ds, cutoff)
@@ -371,8 +393,12 @@ class OrgTracker:
                                     break
                                 if mod_naive >= cutoff:
                                     vendor_data["datasets"].append(ds)
+                                    if ds_id:
+                                        seen_vendor_ds.add(ds_id)
                             except (ValueError, TypeError):
                                 vendor_data["datasets"].append(ds)
+                                if ds_id:
+                                    seen_vendor_ds.add(ds_id)
                 return vendor_info["tier"], vendor_name, vendor_data
 
         tasks = [

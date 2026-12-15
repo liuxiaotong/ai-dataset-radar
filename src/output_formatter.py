@@ -36,6 +36,10 @@ DATASET_OUTPUT_FIELDS = {
     "signals",
     "created_at",
     "last_modified",
+    "activity_type",
+    "age_days",
+    "older_than_30d",
+    "mirror_suspect",
     "source_url",
     "url",
     "source",
@@ -129,6 +133,9 @@ class DualOutputFormatter:
         kaggle_datasets = data.get("kaggle_datasets", [])
         if not isinstance(kaggle_datasets, list):
             kaggle_datasets = []
+        modelscope_datasets = data.get("modelscope_datasets", [])
+        if not isinstance(modelscope_datasets, list):
+            modelscope_datasets = []
         total_datasets = len(datasets) + len(kaggle_datasets)
 
         # Clean and enrich datasets
@@ -170,6 +177,7 @@ class DualOutputFormatter:
                 ),
                 "total_trending_datasets": len(trend_data.get("top_growing_7d", [])),
                 "kaggle_count": len(kaggle_datasets),
+                "modelscope_count": len(modelscope_datasets),
                 "semantic_scholar_count": len(data.get("semantic_scholar_papers") or []),
                 "gh_trending_count": len((data.get("gh_trending") or {}).get("repos", [])),
                 "producthunt_count": len((data.get("producthunt") or {}).get("products", [])),
@@ -186,6 +194,7 @@ class DualOutputFormatter:
             "huggingface_general": hf_general,
             "hn_activity": data.get("hn_activity"),
             "kaggle_datasets": data.get("kaggle_datasets"),
+            "modelscope_datasets": [self._clean_dataset(ds, datasets_by_type) for ds in modelscope_datasets] if modelscope_datasets else [],
             "semantic_scholar_papers": data.get("semantic_scholar_papers"),
             "gh_trending": data.get("gh_trending"),
             "producthunt": data.get("producthunt"),
