@@ -10,8 +10,9 @@ import asyncio
 import json
 import math
 import os
+import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -48,6 +49,7 @@ from intel_report import IntelReportGenerator
 from scrapers.arxiv import ArxivScraper
 from scrapers.hf_papers import HFPapersScraper
 from scrapers.huggingface import HuggingFaceScraper
+from scrapers.modelscope import ModelScopeScraper
 from output_formatter import DualOutputFormatter
 from db import RadarDatabase
 from analyzers.trend import TrendAnalyzer
@@ -110,8 +112,8 @@ def validate_config(config: dict) -> list[str]:
     # Check GitHub orgs
     github = config.get("github", {})
     orgs = github.get("orgs", {})
-    if not orgs.get("ai_labs") and not orgs.get("data_vendors"):
-        warnings.append("No GitHub orgs configured in github.orgs.ai_labs or github.orgs.data_vendors")
+    if not any(isinstance(v, list) and v for v in (orgs.values() if isinstance(orgs, dict) else [])):
+        warnings.append("No GitHub orgs configured in github.orgs")
 
     for msg in warnings:
         logger.warning("Config: %s", msg)
@@ -177,6 +179,168 @@ def _format_hf_item_dates(item: dict, window_start: str | None = None) -> str:
     return ""
 
 
+def _strip_yaml_frontmatter(text: str) -> str:
+    """Strip leading YAML frontmatter (`--- ... ---`) from a HF dataset README."""
+    if not text:
+        return ""
+    cleaned = str(text).lstrip("\ufeff")
+    m = re.match(r"^---\s*\n[\s\S]*?\n---\s*(?:\n|$)", cleaned)
+    if m:
+        cleaned = cleaned[m.end() :]
+    return cleaned.strip()
+
+
+def _extract_dataset_explanation(ds: dict, max_chars: int = 1500) -> str:
+    """Return human-readable explanation text from README body or description."""
+    readme_raw = ds.get("readme")
+    if isinstance(readme_raw, str) and readme_raw.strip():
+        body = _strip_yaml_frontmatter(readme_raw)
+        if body:
+            collapsed = re.sub(r"\s+", " ", body).strip()
+            if collapsed:
+                return collapsed[:max_chars]
+
+    card_raw = ds.get("card_data")
+    if isinstance(card_raw, str) and card_raw.strip():
+        stripped = card_raw.strip()
+        # Avoid dumping Python dict repr of YAML frontmatter when a description exists
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            body = _strip_yaml_frontmatter(stripped)
+            if body:
+                collapsed = re.sub(r"\s+", " ", body).strip()
+                if collapsed:
+                    return collapsed[:max_chars]
+
+    desc = ds.get("description") or ""
+    if isinstance(desc, str) and desc.strip():
+        return " ".join(desc.split())[:max_chars]
+    return ""
+
+
+def _parse_iso_calendar_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    if len(text) < 10:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _compute_age_days(item: dict, ref_date: date | None = None) -> int | None:
+    created = _parse_iso_calendar_date(item.get("created_at") or item.get("createdAt"))
+    if created is None:
+        return None
+    anchor = ref_date or datetime.now(timezone.utc).date()
+    return (anchor - created).days
+
+
+def _is_older_than_30_days(item: dict, ref_date: date | None = None) -> bool:
+    if item.get("older_than_30d") is not None:
+        return bool(item.get("older_than_30d"))
+    age = _compute_age_days(item, ref_date=ref_date)
+    return age is not None and age > 30
+
+
+def _annotate_dataset_and_model_metadata(
+    all_datasets: list[dict],
+    lab_activity: dict | None = None,
+    ref_date: date | None = None,
+) -> None:
+    """Annotate datasets and models in-place with age_days, older_than_30d, and mirror_suspect."""
+    for ds in all_datasets:
+        if not isinstance(ds, dict):
+            continue
+        age = _compute_age_days(ds, ref_date=ref_date)
+        if age is not None:
+            ds["age_days"] = age
+            ds["older_than_30d"] = age > 30
+        if ds.get("source", "huggingface") == "huggingface":
+            likes = ds.get("likes") or 0
+            explanation = _extract_dataset_explanation(ds, max_chars=200)
+            # Flag zero-like repos with no substantive README/description body
+            ds["mirror_suspect"] = bool(likes == 0 and len(explanation) < 80)
+
+    labs = (lab_activity or {}).get("labs", {})
+    if isinstance(labs, dict):
+        for category in labs.values():
+            if not isinstance(category, dict):
+                continue
+            for org_data in category.values():
+                if not isinstance(org_data, dict):
+                    continue
+                for model in org_data.get("models", []) or []:
+                    if not isinstance(model, dict):
+                        continue
+                    age = _compute_age_days(model, ref_date=ref_date)
+                    if age is not None:
+                        model["age_days"] = age
+                        model["older_than_30d"] = age > 30
+
+
+def _merge_dedup_papers(papers: list[dict]) -> list[dict]:
+    """Deduplicate papers across arXiv + HF Papers by base arXiv ID, merging rich metadata."""
+    by_key: dict[str, dict] = {}
+    order: list[str] = []
+    for paper in papers or []:
+        if not isinstance(paper, dict):
+            continue
+        raw_id = str(paper.get("arxiv_id") or paper.get("id") or "").strip()
+        base_id = raw_id.split("v")[0] if re.match(r"^\d{4}\.\d{4,5}v\d+$", raw_id) else raw_id
+        key = base_id.lower() if base_id else f"title:{str(paper.get('title') or '').strip().lower()}"
+        if key not in by_key:
+            merged = dict(paper)
+            if base_id and re.match(r"^\d{4}\.\d{4,5}$", base_id) and not merged.get("arxiv_id"):
+                merged["arxiv_id"] = base_id
+            by_key[key] = merged
+            order.append(key)
+        else:
+            existing = by_key[key]
+            # Prefer longer abstract / fuller authors / preserve HF organization & upvotes
+            new_abs = paper.get("abstract") or paper.get("summary") or ""
+            old_abs = existing.get("abstract") or existing.get("summary") or ""
+            if len(new_abs) > len(old_abs):
+                existing["abstract"] = new_abs
+                existing["summary"] = new_abs
+            if len(paper.get("authors") or []) > len(existing.get("authors") or []):
+                existing["authors"] = paper["authors"]
+            # Merge affiliations & organization
+            affs = list(existing.get("affiliations") or [])
+            for aff in paper.get("affiliations") or []:
+                if aff and aff not in affs:
+                    affs.append(aff)
+            org = paper.get("organization") or ""
+            if org and org not in affs:
+                affs.append(org)
+            if affs:
+                existing["affiliations"] = affs
+            if org and not existing.get("organization"):
+                existing["organization"] = org
+            if (paper.get("upvotes") or 0) > (existing.get("upvotes") or 0):
+                existing["upvotes"] = paper["upvotes"]
+            if paper.get("categories") and not existing.get("categories"):
+                existing["categories"] = paper["categories"]
+            if paper.get("arxiv_url") and not existing.get("arxiv_url"):
+                existing["arxiv_url"] = paper["arxiv_url"]
+            if (paper.get("relevance_score") or 0) > (existing.get("relevance_score") or 0):
+                existing["relevance_score"] = paper["relevance_score"]
+    return [by_key[k] for k in order]
+
+
+def _format_hf_downloads_tag(item: dict, ref_date: date | None = None) -> str:
+    """Format downloads with explicit 30-day window marker when created > 30 days ago."""
+    downloads = item.get("downloads", 0) or 0
+    if _is_older_than_30_days(item, ref_date=ref_date):
+        age = item.get("age_days")
+        if age is None:
+            age = _compute_age_days(item, ref_date=ref_date)
+        age_hint = f"创建已{age}天，超30天" if age is not None else "创建超30天"
+        return f"近30天下载: {downloads:,} [{age_hint}｜HF为近30天口径，禁止写成累计下载]"
+    return f"downloads: {downloads:,}"
+
+
 def format_insights_prompt(
     all_datasets: list,
     blog_activity: list,
@@ -189,6 +353,7 @@ def format_insights_prompt(
     reddit_activity: dict = None,
     hn_activity: dict = None,
     kaggle_datasets: list = None,
+    modelscope_datasets: list = None,
     semantic_scholar_papers: list = None,
     gh_trending: dict = None,
     producthunt: dict = None,
@@ -201,6 +366,34 @@ def format_insights_prompt(
     Surfaces all available intelligence data with full context.
     """
     window_start, window_end = _resolve_period_bounds(period)
+    ref_date = _parse_iso_calendar_date(window_end)
+
+    # Identify top-priority datasets that get extended README excerpts (up to 1,500 chars)
+    ds_rank_pool: list[tuple[int, str]] = []
+    for ds in all_datasets or []:
+        if isinstance(ds, dict) and ds.get("id"):
+            score = (ds.get("downloads") or 0) + (ds.get("likes") or 0) * 100
+            ds_rank_pool.append((score, ds["id"]))
+    for cat_data in ((lab_activity or {}).get("labs") or {}).values():
+        if isinstance(cat_data, dict):
+            for org_data in cat_data.values():
+                for ds in (org_data.get("datasets") or []) if isinstance(org_data, dict) else []:
+                    if isinstance(ds, dict) and ds.get("id"):
+                        score = (ds.get("downloads") or 0) + (ds.get("likes") or 0) * 100
+                        ds_rank_pool.append((score, ds["id"]))
+    for tier_data in ((vendor_activity or {}).get("vendors") or {}).values():
+        if isinstance(tier_data, dict):
+            for v_data in tier_data.values():
+                for ds in (v_data.get("datasets") or []) if isinstance(v_data, dict) else []:
+                    if isinstance(ds, dict) and ds.get("id"):
+                        score = (ds.get("downloads") or 0) + (ds.get("likes") or 0) * 100
+                        ds_rank_pool.append((score, ds["id"]))
+    ds_rank_pool.sort(key=lambda x: -x[0])
+    top_readme_ids: set[str] = set()
+    for _, did in ds_rank_pool:
+        top_readme_ids.add(did)
+        if len(top_readme_ids) >= 30:
+            break
 
     lines = []
     lines.append("\n" + "=" * 60)
@@ -237,25 +430,25 @@ def format_insights_prompt(
             model_list = org_data.get("models", [])
             lines.append(f"**{org_display}** — {len(ds_list)} 数据集, {len(model_list)} 模型")
 
-            # Datasets with full info
+            # Datasets with full info (README excerpt, >30d download marker, mirror_suspect tag)
             for ds in ds_list:
                 ds_id = ds.get("id", "")
-                downloads = ds.get("downloads", 0)
                 likes = ds.get("likes", 0)
-                desc = ds.get("description", "")
-                # Clean up description whitespace
-                if desc:
-                    desc = " ".join(desc.split())[:300]
+                max_len = 1500 if ds_id in top_readme_ids else 400
+                explanation = _extract_dataset_explanation(ds, max_chars=max_len)
                 date_str = _format_hf_item_dates(ds, window_start=window_start)
-                lines.append(f"- 📦 **{ds_id}**{date_str} downloads: {downloads:,}, likes: {likes}")
-                if desc:
-                    lines.append(f"  {desc}")
+                dl_str = _format_hf_downloads_tag(ds, ref_date=ref_date)
+                mirror_tag = " [疑似镜像/无正文说明，请勿直接当作一手首发]" if ds.get("mirror_suspect") else ""
+                lines.append(f"- 📦 **{ds_id}**{date_str} {dl_str}, likes: {likes}{mirror_tag}")
+                if explanation:
+                    lines.append(f"  说明: {explanation}")
                 # Show meaningful tags (filter out noise)
                 tags = ds.get("tags", [])
                 meaningful_tags = [
                     t
                     for t in tags
-                    if not t.startswith(
+                    if isinstance(t, str)
+                    and not t.startswith(
                         (
                             "region:",
                             "library:",
@@ -287,7 +480,6 @@ def format_insights_prompt(
                 model_list_to_show = top_models[:5]
             for model in model_list_to_show:
                 model_id = model.get("id", "")
-                downloads = model.get("downloads", 0)
                 likes = model.get("likes", 0)
                 pipeline = model.get("pipeline_tag", "")
                 model_tags = model.get("tags", [])
@@ -295,7 +487,8 @@ def format_insights_prompt(
                 meaningful = [
                     t
                     for t in model_tags
-                    if not t.startswith(
+                    if isinstance(t, str)
+                    and not t.startswith(
                         ("region:", "base_model:", "endpoints_", "license:", "arxiv:")
                     )
                     and t
@@ -309,8 +502,9 @@ def format_insights_prompt(
                     )
                 ][:6]
                 model_date_str = _format_hf_item_dates(model, window_start=window_start)
+                model_dl_str = _format_hf_downloads_tag(model, ref_date=ref_date)
                 lines.append(
-                    f"- 🤖 **{model_id}**{model_date_str} downloads: {downloads:,}, likes: {likes}, pipeline: {pipeline}"
+                    f"- 🤖 **{model_id}**{model_date_str} {model_dl_str}, likes: {likes}, pipeline: {pipeline}"
                 )
                 if meaningful:
                     lines.append(f"  标签: {', '.join(meaningful)}")
@@ -345,14 +539,15 @@ def format_insights_prompt(
 
             for ds in ds_list:
                 ds_id = ds.get("id", "")
-                downloads = ds.get("downloads", 0)
-                desc = ds.get("description", "")
-                if desc:
-                    desc = " ".join(desc.split())[:300]
+                likes = ds.get("likes", 0)
+                max_len = 1500 if ds_id in top_readme_ids else 400
+                explanation = _extract_dataset_explanation(ds, max_chars=max_len)
                 date_str = _format_hf_item_dates(ds, window_start=window_start)
-                lines.append(f"- 📦 **{ds_id}**{date_str} downloads: {downloads:,}")
-                if desc:
-                    lines.append(f"  {desc}")
+                dl_str = _format_hf_downloads_tag(ds, ref_date=ref_date)
+                mirror_tag = " [疑似镜像/无正文说明，请勿直接当作一手首发]" if ds.get("mirror_suspect") else ""
+                lines.append(f"- 📦 **{ds_id}**{date_str} {dl_str}, likes: {likes}{mirror_tag}")
+                if explanation:
+                    lines.append(f"  说明: {explanation}")
             lines.append("")
 
     if not has_vendor_activity:
@@ -375,7 +570,7 @@ def format_insights_prompt(
 
         total = sum(len(v) for v in datasets_by_type.values())
         classified_count = sum(len(v) for v in classified.values())
-        lines.append(f"共 {total} 个数据集，已分类 {classified_count} 个：\n")
+        lines.append(f"共 {total} 个数据集，已分类 {classified_count} 个（按主类互斥计数，单个数据集仅计入主类）：\n")
 
         for dtype, ds_list in classified.items():
             type_name = dtype.value if hasattr(dtype, "value") else str(dtype)
@@ -636,7 +831,26 @@ def format_insights_prompt(
     else:
         lines.append("无 Product Hunt 数据\n")
 
-    # ── Section 6: Papers (full titles, longer abstracts) ──
+    # ── Section 5.8: ModelScope ──
+    lines.append("## 5.8、ModelScope 魔搭数据集动态\n")
+    ms_items = (modelscope_datasets or [])[:20]
+    if ms_items:
+        for ds in ms_items:
+            ds_id = ds.get("id") or ds.get("name", "")
+            url = ds.get("url", "")
+            downloads = ds.get("downloads", 0) or 0
+            likes = ds.get("likes", 0) or 0
+            date_str = _format_hf_item_dates(ds, window_start=window_start)
+            explanation = _extract_dataset_explanation(ds, max_chars=400)
+            title_str = f"[{ds_id}]({url})" if url else ds_id
+            lines.append(f"- 📦 **{title_str}**{date_str} downloads: {downloads:,}, likes: {likes}")
+            if explanation:
+                lines.append(f"  说明: {explanation}")
+        lines.append("")
+    else:
+        lines.append("无 ModelScope 数据集动态\n")
+
+    # ── Section 6: Papers (full titles, full abstracts, arXiv IDs, authors & affiliations) ──
     lines.append("## 六、相关论文\n")
     if papers:
         # Group by category if available
@@ -650,21 +864,38 @@ def format_insights_prompt(
         for cat, paper_list in by_cat.items():
             if len(by_cat) > 1:
                 lines.append(f"### {cat}\n")
-            for paper in paper_list[:8]:
+            for paper in paper_list[:15]:
                 title = paper.get("title", "无标题")
                 source = paper.get("source", "")
-                url = paper.get("url", "")
-                abstract = paper.get("abstract", "")
+                url = paper.get("arxiv_url") or paper.get("url", "")
+                abstract = paper.get("abstract") or paper.get("summary") or ""
                 if abstract:
-                    abstract = " ".join(abstract.split())[:400]
+                    abstract = " ".join(abstract.split())
                 matched_kw = paper.get("_matched_keywords", [])
                 pub_date = paper.get("published_at") or paper.get("created_at") or ""
                 if pub_date and len(pub_date) >= 10:
                     pub_date = pub_date[:10]
+                raw_arxiv = str(paper.get("arxiv_id") or "").strip()
+                if not raw_arxiv:
+                    raw_id = str(paper.get("id") or "").strip()
+                    if re.match(r"^\d{4}\.\d{4,5}(?:v\d+)?$", raw_id):
+                        raw_arxiv = raw_id.split("v")[0]
+                arxiv_tag = f"`arXiv:{raw_arxiv}` " if raw_arxiv else ""
+
+                authors = [a for a in (paper.get("authors") or []) if a]
+                affs = [a for a in (paper.get("affiliations") or []) if a]
+                org = str(paper.get("organization") or "").strip()
+                if org and org not in affs:
+                    affs.insert(0, org)
 
                 link_str = f"[{source}]({url})" if url else f"[{source}]"
                 paper_date_str = f"({pub_date}) " if pub_date else ""
-                lines.append(f"- **{title}** {paper_date_str}{link_str}")
+                lines.append(f"- **{title}** {paper_date_str}{arxiv_tag}{link_str}")
+                if authors:
+                    author_str = ", ".join(authors[:10]) + (" 等" if len(authors) > 10 else "")
+                    lines.append(f"  作者: {author_str}")
+                if affs:
+                    lines.append(f"  作者机构: {', '.join(affs[:6])}")
                 if matched_kw:
                     lines.append(f"  关键词命中: {', '.join(matched_kw[:5])}")
                 if abstract:
@@ -682,7 +913,9 @@ def format_insights_prompt(
 注意：
 1. 上方数据中，HuggingFace 数据集和模型名称后已明确区分「发布/创建日期」与「本期更新日期」，论文标题后的括号内日期为发表时间。
 2. 标注「历史条目更新」或创建日期早于本期统计窗口的条目，仅因仓库元数据或文件更新进入扫描，不得当作本期新发布写进标题或 P0 头条；如需提及，须明确区分原发布日期与本期更新内容。
-3. 严禁内部 BD/销售/管理层备忘录口吻（如“仍需客户访谈验证”“尚未形成采购需求”“不宜大规模招募专家”“先从某窄任务试点”），也不要自述采集或扫描过程（如“扫描材料中的”“所给数据卡摘要不足以确认”“窗口外扫描下载量”）。
+3. 标注「创建超30天｜HF为近30天口径，禁止写成累计下载」的条目，其下载数仅为近 30 天下载量，严禁写成「累计下载」「总下载」；标注「疑似镜像/无正文说明」的条目不得直接写成一手首发。
+4. 引用数据集、仓库、论文时必须使用上方材料中真实出现的标识（`org/name` 与 `arXiv:YYMM.NNNNN`），严禁编造或改写标识，引用论文须附带 `arXiv:ID` 并严格依据完整摘要与作者机构表述结论。
+5. 严禁内部 BD/销售/管理层备忘录口吻（如“仍需客户访谈验证”“尚未形成采购需求”“不宜大规模招募专家”“先从某窄任务试点”），也不要自述采集或扫描过程（如“扫描材料中的”“所给数据卡摘要不足以确认”“窗口外扫描下载量”）。
 
 请提供以下分析：
 
@@ -858,22 +1091,35 @@ def format_anomalies_report(
     return "\n".join(lines)
 
 
-async def fetch_dataset_readmes(datasets: list[dict], hf_scraper: HuggingFaceScraper) -> list[dict]:
-    """Fetch README content for datasets to improve classification.
+async def fetch_dataset_readmes(
+    datasets: list[dict], hf_scraper: HuggingFaceScraper, max_datasets: int = 60
+) -> list[dict]:
+    """Fetch README content for HuggingFace datasets (prioritized by downloads/likes).
 
-    Uses concurrent fetching with semaphore for speed.
+    Uses concurrent fetching with semaphore for speed. Populates both `readme`
+    (for insights prompt explanation & mirror detection) and `card_data`
+    (for DataTypeClassifier) in-place on the shared dataset dicts.
 
     Args:
         datasets: List of datasets.
         hf_scraper: HuggingFace scraper instance.
+        max_datasets: Maximum datasets to fetch READMEs for (sorted by traction).
 
     Returns:
-        Datasets with card_data populated.
+        Datasets with readme/card_data populated.
     """
-    logger.info("Fetching dataset READMEs for better classification...")
-    to_fetch = [
-        (i, ds) for i, ds in enumerate(datasets[:30]) if ds.get("id") and not ds.get("card_data")
+    logger.info("Fetching dataset READMEs for classification and insights context...")
+    candidates = [
+        (i, ds)
+        for i, ds in enumerate(datasets)
+        if ds.get("id")
+        and ds.get("source", "huggingface") == "huggingface"
+        and not ds.get("readme")
     ]
+    candidates.sort(
+        key=lambda pair: -((pair[1].get("downloads") or 0) + (pair[1].get("likes") or 0) * 100)
+    )
+    to_fetch = candidates[:max_datasets]
 
     if not to_fetch:
         return datasets
@@ -884,8 +1130,8 @@ async def fetch_dataset_readmes(datasets: list[dict], hf_scraper: HuggingFaceScr
         ds_id = ds.get("id", "")
         async with sem:
             try:
-                card_data = await hf_scraper.fetch_dataset_readme(ds_id)
-                return idx, card_data
+                readme_text = await hf_scraper.fetch_dataset_readme(ds_id)
+                return idx, readme_text
             except Exception as e:
                 logger.warning("Could not fetch README for %s: %s", ds_id, e)
                 return idx, None
@@ -898,12 +1144,15 @@ async def fetch_dataset_readmes(datasets: list[dict], hf_scraper: HuggingFaceScr
     for result in results:
         if isinstance(result, Exception):
             continue
-        idx, card_data = result
-        if card_data:
-            datasets[idx]["card_data"] = card_data[:5000]
+        idx, readme_text = result
+        if readme_text:
+            trimmed = str(readme_text)[:5000]
+            datasets[idx]["readme"] = trimmed
+            if not datasets[idx].get("card_data"):
+                datasets[idx]["card_data"] = trimmed
             count += 1
 
-    logger.info("Fetched %d READMEs", count)
+    logger.info("Fetched %d READMEs (of %d candidates)", count, len(to_fetch))
     return datasets
 
 
@@ -1489,6 +1738,16 @@ def _update_watermarks(watermarks, all_data: dict) -> None:
     if ts:
         watermarks.set("huggingface_general", ts)
 
+    ms_ts = []
+    for ds in all_data.get("modelscope_datasets", []) or []:
+        ts = ds.get("last_modified") or ds.get("created_at")
+        norm = _normalize_ts(ts)
+        if norm:
+            ms_ts.append(norm)
+    ts = _max_ts(ms_ts)
+    if ts:
+        watermarks.set("modelscope", ts)
+
 
 def _window_from_args(args):
     """Return a historical ScanWindow, or None for a live scan."""
@@ -1607,6 +1866,12 @@ async def async_main(args):
             if not args.no_kaggle and config.get("sources", {}).get("kaggle", {}).get("enabled", False)
             else None
         )
+        modelscope_cfg = config.get("sources", {}).get("modelscope", {})
+        modelscope_scraper = (
+            ModelScopeScraper(config=modelscope_cfg, http_client=http_client)
+            if not getattr(args, "no_modelscope", False) and modelscope_cfg.get("enabled", False)
+            else None
+        )
         from scrapers.semantic_scholar import SemanticScholarScraper
         ss_scraper = (
             SemanticScholarScraper(config=config, http_client=http_client)
@@ -1673,6 +1938,7 @@ async def async_main(args):
         reddit_activity = {"posts": [], "metadata": {}}
         hn_activity = {"stories": [], "metadata": {}}
         kaggle_datasets = []
+        modelscope_datasets = []
         semantic_scholar_papers = []
         gh_trending = {"repos": [], "metadata": {}}
         producthunt = {"products": [], "metadata": {}}
@@ -1685,11 +1951,17 @@ async def async_main(args):
             arxiv_config = config.get("sources", {}).get("arxiv", {})
             if arxiv_config.get("enabled", True):
                 arxiv_scraper = ArxivScraper(limit=50, config=config, http_client=http_client)
-            hf_config = config.get("sources", {}).get("hf_papers", {})
+            hf_config = (
+                config.get("sources", {}).get("hf_papers")
+                or config.get("github", {}).get("hf_papers")
+                or {}
+            )
             if hf_config.get("enabled", True):
+                hf_days = window.days if window is not None else int(hf_config.get("days", 7) or 7)
+                hf_limit = max(int(hf_config.get("limit", 50) or 50), hf_days * 30)
                 hf_papers_scraper = HFPapersScraper(
-                    limit=50,
-                    days=hf_config.get("days", 7),
+                    limit=hf_limit,
+                    days=hf_days,
                     http_client=http_client,
                 )
 
@@ -1731,6 +2003,8 @@ async def async_main(args):
         if hn_tracker:
             _n += 1
         if kaggle_scraper:
+            _n += 1
+        if modelscope_scraper:
             _n += 1
         if ss_scraper:
             _n += 1
@@ -1791,6 +2065,10 @@ async def async_main(args):
             logger.info(_progress("Kaggle 数据集..."))
             tasks["kaggle"] = kaggle_scraper.fetch(days=_days("kaggle"))
 
+        if modelscope_scraper:
+            logger.info(_progress("ModelScope 魔搭数据集..."))
+            tasks["modelscope"] = modelscope_scraper.fetch(days=_days("modelscope"))
+
         if ss_scraper:
             logger.info(_progress("Semantic Scholar 论文..."))
             ss_kwargs = {"days": _days("semantic_scholar")}
@@ -1825,7 +2103,10 @@ async def async_main(args):
         if hf_papers_scraper:
             if not arxiv_scraper:
                 logger.info(_progress("论文抓取 (HF Papers)..."))
-            tasks["hf_papers"] = hf_papers_scraper.fetch()
+            hf_papers_kwargs = {}
+            if window is not None:
+                hf_papers_kwargs["end_date"] = (window.end - timedelta(days=1)).isoformat()
+            tasks["hf_papers"] = hf_papers_scraper.fetch(**hf_papers_kwargs)
 
         if hf_general_enabled:
             hf_general_watermark = None if window is not None else watermarks.get("huggingface_general")
@@ -1897,6 +2178,9 @@ async def async_main(args):
                     elif key == "kaggle":
                         kaggle_datasets = result or []
                         logger.info("  ✓ Kaggle: %d 数据集", len(kaggle_datasets))
+                    elif key == "modelscope":
+                        modelscope_datasets = result or []
+                        logger.info("  ✓ ModelScope: %d 数据集", len(modelscope_datasets))
                     elif key == "semantic_scholar":
                         semantic_scholar_papers = result or []
                         logger.info("  ✓ Semantic Scholar: %d 论文", len(semantic_scholar_papers))
@@ -1911,11 +2195,15 @@ async def async_main(args):
                     elif key == "hf_papers":
                         filtered = paper_filter.filter_papers(result)
                         papers.extend(filtered)
+                    elif key == "hf_general":
+                        hf_general_datasets = result or []
+                        logger.info("  ✓ HuggingFace 通用: %d 数据集", len(hf_general_datasets))
                 except Exception as e:
                     logger.warning("  ✗ %s: %s", key, e)
 
             if papers:
-                logger.info("  ✓ 论文: %d 篇", len(papers))
+                papers = _merge_dedup_papers(papers)
+                logger.info("  ✓ 论文: %d 篇（去重合并后）", len(papers))
 
         if window is not None:
             restricted = restrict_to_window(
@@ -1928,6 +2216,7 @@ async def async_main(args):
                 reddit_activity=reddit_activity,
                 hn_activity=hn_activity,
                 kaggle_datasets=kaggle_datasets,
+                modelscope_datasets=modelscope_datasets,
                 semantic_scholar_papers=semantic_scholar_papers,
                 gh_trending=gh_trending,
                 producthunt=producthunt,
@@ -1941,6 +2230,7 @@ async def async_main(args):
             reddit_activity = restricted["reddit_activity"]
             hn_activity = restricted["hn_activity"]
             kaggle_datasets = restricted["kaggle_datasets"]
+            modelscope_datasets = restricted["modelscope_datasets"]
             semantic_scholar_papers = restricted["semantic_scholar_papers"]
             gh_trending = restricted["gh_trending"]
             producthunt = restricted["producthunt"]
@@ -1949,25 +2239,49 @@ async def async_main(args):
 
         # 4. Collect all datasets for classification
         all_datasets = []
+        seen_dataset_keys: set[tuple[str, str]] = set()
+
+        def _append_dataset(ds: dict) -> None:
+            key = (str(ds.get("source") or "huggingface"), str(ds.get("id") or ds.get("name") or ""))
+            if key[1] and key in seen_dataset_keys:
+                return
+            if key[1]:
+                seen_dataset_keys.add(key)
+            all_datasets.append(ds)
 
         # From labs
         for category in lab_activity.get("labs", {}).values():
             for org_data in category.values():
-                all_datasets.extend(org_data.get("datasets", []))
+                for ds in org_data.get("datasets", []):
+                    _append_dataset(ds)
 
         # From vendors
         for tier in vendor_activity.get("vendors", {}).values():
             for vendor_data in tier.values():
-                all_datasets.extend(vendor_data.get("datasets", []))
+                for ds in vendor_data.get("datasets", []):
+                    _append_dataset(ds)
 
         if hf_general_datasets:
-            all_datasets.extend(hf_general_datasets)
+            for ds in hf_general_datasets:
+                _append_dataset(ds)
+
+        if modelscope_datasets:
+            for ds in modelscope_datasets:
+                _append_dataset(ds)
 
         logger.info("  ✓ 数据集: %d 个", len(all_datasets))
 
-        # 5. Fetch dataset READMEs for better classification
+        # 5. Fetch dataset READMEs for better classification and insights context
         if not args.no_readme and all_datasets:
             all_datasets = await fetch_dataset_readmes(all_datasets, hf_scraper)
+
+        # 5.5 Annotate >30-day download window & mirror_suspect markers in-place
+        ref_date = window.end if window is not None else datetime.now(timezone.utc).date()
+        _annotate_dataset_and_model_metadata(
+            all_datasets,
+            lab_activity=lab_activity,
+            ref_date=ref_date,
+        )
 
         # 6. Classify datasets
         logger.info(_progress("数据集分类..."))
@@ -2107,6 +2421,7 @@ async def async_main(args):
             "reddit_activity": reddit_activity,
             "hn_activity": hn_activity,
             "kaggle_datasets": kaggle_datasets,
+            "modelscope_datasets": modelscope_datasets,
             "semantic_scholar_papers": semantic_scholar_papers,
             "gh_trending": gh_trending,
             "producthunt": producthunt,
@@ -2225,6 +2540,7 @@ async def async_main(args):
                 reddit_activity=reddit_activity,
                 hn_activity=hn_activity,
                 kaggle_datasets=kaggle_datasets,
+                modelscope_datasets=modelscope_datasets,
                 semantic_scholar_papers=semantic_scholar_papers,
                 gh_trending=gh_trending,
                 producthunt=producthunt,
@@ -2414,6 +2730,11 @@ def main():
         help="Skip Kaggle dataset scraping",
     )
     parser.add_argument(
+        "--no-modelscope",
+        action="store_true",
+        help="Skip ModelScope dataset scraping",
+    )
+    parser.add_argument(
         "--no-semantic-scholar",
         action="store_true",
         help="Skip Semantic Scholar paper scraping",
@@ -2539,6 +2860,12 @@ async def run_intel_scan(
             if config.get("sources", {}).get("kaggle", {}).get("enabled", False)
             else None
         )
+        modelscope_cfg = config.get("sources", {}).get("modelscope", {})
+        modelscope_scraper = (
+            ModelScopeScraper(config=modelscope_cfg, http_client=http_client)
+            if modelscope_cfg.get("enabled", False)
+            else None
+        )
         from scrapers.semantic_scholar import SemanticScholarScraper
         ss_scraper = (
             SemanticScholarScraper(config=config, http_client=http_client)
@@ -2592,6 +2919,8 @@ async def run_intel_scan(
             )
         if kaggle_scraper:
             tasks["kaggle"] = kaggle_scraper.fetch(days=_days("kaggle"))
+        if modelscope_scraper:
+            tasks["modelscope"] = modelscope_scraper.fetch(days=_days("modelscope"))
         if ss_scraper:
             tasks["semantic_scholar"] = ss_scraper.fetch(days=_days("semantic_scholar"))
         if gh_trending_tracker:
@@ -2608,10 +2937,16 @@ async def run_intel_scan(
             arxiv_scraper = ArxivScraper(limit=50, config=config, http_client=http_client)
             tasks["arxiv"] = arxiv_scraper.fetch()
 
-        hf_config = config.get("sources", {}).get("hf_papers", {})
+        hf_config = (
+            config.get("sources", {}).get("hf_papers")
+            or config.get("github", {}).get("hf_papers")
+            or {}
+        )
         if hf_config.get("enabled", True):
+            hf_days = int(hf_config.get("days", 7) or 7)
+            hf_limit = max(int(hf_config.get("limit", 50) or 50), hf_days * 30)
             hf_papers_scraper = HFPapersScraper(
-                limit=50, days=hf_config.get("days", 7), http_client=http_client,
+                limit=hf_limit, days=hf_days, http_client=http_client,
             )
             tasks["hf_papers"] = hf_papers_scraper.fetch()
 
@@ -2642,6 +2977,7 @@ async def run_intel_scan(
         reddit_activity = {"posts": [], "metadata": {}}
         hn_activity = {"stories": [], "metadata": {}}
         kaggle_datasets = []
+        modelscope_datasets = []
         semantic_scholar_papers = []
         gh_trending = {"repos": [], "metadata": {}}
         producthunt = {"products": [], "metadata": {}}
@@ -2670,6 +3006,8 @@ async def run_intel_scan(
                     hn_activity = result
                 elif key == "kaggle":
                     kaggle_datasets = result or []
+                elif key == "modelscope":
+                    modelscope_datasets = result or []
                 elif key == "semantic_scholar":
                     semantic_scholar_papers = result or []
                 elif key == "gh_trending":
@@ -2688,20 +3026,46 @@ async def run_intel_scan(
             except Exception as e:
                 logger.warning("Error fetching %s: %s", key, e)
 
+        if papers:
+            papers = _merge_dedup_papers(papers)
+
         # Collect and classify datasets
         all_datasets = []
+        seen_dataset_keys: set[tuple[str, str]] = set()
+
+        def _append_ds(ds: dict) -> None:
+            key = (str(ds.get("source") or "huggingface"), str(ds.get("id") or ds.get("name") or ""))
+            if key[1] and key in seen_dataset_keys:
+                return
+            if key[1]:
+                seen_dataset_keys.add(key)
+            all_datasets.append(ds)
+
         for category in lab_activity.get("labs", {}).values():
             for org_data in category.values():
-                all_datasets.extend(org_data.get("datasets", []))
+                for ds in org_data.get("datasets", []):
+                    _append_ds(ds)
         for tier in vendor_activity.get("vendors", {}).values():
             for vendor_data in tier.values():
-                all_datasets.extend(vendor_data.get("datasets", []))
+                for ds in vendor_data.get("datasets", []):
+                    _append_ds(ds)
 
         if hf_general_datasets:
-            all_datasets.extend(hf_general_datasets)
+            for ds in hf_general_datasets:
+                _append_ds(ds)
+
+        if modelscope_datasets:
+            for ds in modelscope_datasets:
+                _append_ds(ds)
 
         if all_datasets:
             all_datasets = await fetch_dataset_readmes(all_datasets, hf_scraper)
+
+        _annotate_dataset_and_model_metadata(
+            all_datasets,
+            lab_activity=lab_activity,
+            ref_date=datetime.now(timezone.utc).date(),
+        )
 
         datasets_by_type = data_classifier.group_by_type(all_datasets)
         summary = data_classifier.summarize(all_datasets)
@@ -2812,6 +3176,7 @@ async def run_intel_scan(
             "reddit_activity": reddit_activity,
             "hn_activity": hn_activity,
             "kaggle_datasets": kaggle_datasets,
+            "modelscope_datasets": modelscope_datasets,
             "semantic_scholar_papers": semantic_scholar_papers,
             "gh_trending": gh_trending,
             "producthunt": producthunt,
@@ -2881,6 +3246,7 @@ async def run_intel_scan(
                 reddit_activity=reddit_activity,
                 hn_activity=hn_activity,
                 kaggle_datasets=kaggle_datasets,
+                modelscope_datasets=modelscope_datasets,
                 semantic_scholar_papers=semantic_scholar_papers,
                 gh_trending=gh_trending,
                 producthunt=producthunt,

@@ -260,20 +260,34 @@ publish_via_pr() {
   local publish_dir
   publish_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowlyr-weekly.${year}-${week}.XXXXXX")"
 
-  # GitHub Actions may be re-run while the previous week's PR is still open.
-  # Reuse the existing PR instead of creating duplicate branches and releases.
-  local existing_pr
-  existing_pr="$([ -n "${GH_TOKEN:-}" ] && gh pr list \
-    --repo "$WEBSITE_REPO" \
-    --state open \
-    --limit 100 \
-    --json url,title | \
-    "$PYTHON_BRIEF" -c 'import json,sys; prefix=sys.argv[1]; rows=json.load(sys.stdin); print(next((r["url"] for r in rows if r.get("title", "").startswith(prefix)), ""))' \
-    "前沿洞察 ${week}：" 2>/dev/null || true)"
-  if [ -n "$existing_pr" ]; then
-    echo "  ✓ 已存在同周刊 PR，跳过重复创建: $existing_pr"
-    # 上一期 PR 还没合，这一期又没有新 PR——Kai 光看这条 echo 是不会知道的。
-    # 私聊提醒他（不发群），发送失败也不能让 run_weekly.sh 挂掉。
+  # Inspect open insights PRs without modifying, force-pushing, or closing any existing PR.
+  # - If an open PR exists for the SAME report date AND is healthy (mergeable, no failing CI),
+  #   skip duplicate creation and alert Kai.
+  # - If existing open PR(s) are for a different date or are conflicting / failing CI,
+  #   open a fresh PR on a brand-new branch and reference the existing PR(s) in the body.
+  local open_prs_json="[]"
+  if [ -n "${GH_TOKEN:-}" ]; then
+    open_prs_json="$(gh pr list \
+      --repo "$WEBSITE_REPO" \
+      --state open \
+      --limit 100 \
+      --json number,title,url,body,createdAt,mergeable,mergeStateStatus,statusCheckRollup 2>/dev/null || echo "[]")"
+  fi
+
+  local pr_decision_json pr_action pr_note existing_pr
+  pr_decision_json="$(
+    printf '%s' "$open_prs_json" | \
+    PYTHONPATH="$RADAR_DIR/src${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BRIEF" \
+      "$RADAR_DIR/src/publish_pr_policy.py" \
+      decide-action --week "$week" --date "$DATE" 2>/dev/null \
+      || echo '{"action":"create","reason":"policy_fallback","existing_urls":[],"note":""}'
+  )"
+  pr_action="$(printf '%s' "$pr_decision_json" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin).get("action","create"))')"
+  pr_note="$(printf '%s' "$pr_decision_json" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin).get("note",""))')"
+  existing_pr="$(printf '%s' "$pr_decision_json" | "$PYTHON_BRIEF" -c 'import json,sys; urls=json.load(sys.stdin).get("existing_urls") or []; print(urls[0] if urls else "")')"
+
+  if [ "$pr_action" = "skip_healthy_same_date" ] && [ -n "$existing_pr" ]; then
+    echo "  ✓ 已存在同周且状态正常的未合并 PR，跳过重复创建: $existing_pr"
     if [ -f "$RADAR_DIR/scripts/insights_pr_watch_cli.py" ]; then
       "$PYTHON_BRIEF" "$RADAR_DIR/scripts/insights_pr_watch_cli.py" \
         --repo "$WEBSITE_REPO" \
@@ -286,14 +300,24 @@ publish_via_pr() {
     return 0
   fi
 
+  if [ -n "$pr_note" ]; then
+    warn "$pr_note"
+  fi
+
   local files=(
     "insights/.contexts/${year}-${week}.json"
     "insights/.issues.json"
     "assets/imgs/og/${year}-${week}.png"
+    "assets/imgs/og/${year}-${week}-en.png"
     "assets/imgs/qr/${year}-${week}.png"
+    "assets/imgs/qr/${year}-${week}-en.png"
     "data/i18n/en/contexts/${year}-${week}.json"
     "data/i18n/en/issues.json"
     "data/i18n/en/.hashes.json"
+    "llms.txt"
+    ".well-known/llms.txt"
+    "llms-full.txt"
+    "llms-manifest.json"
   )
 
   cleanup_publish_dir() {
@@ -356,12 +380,18 @@ EOF
     pr_body=$(cat <<EOF
 ## Summary
 - publish Frontier Insights ${week} through ${DATE} in zh/en
-- add source contexts, issue registries, and OG/QR assets
+- add source contexts, issue registries, bilingual OG/QR assets, and synced llms*.txt / llms-manifest.json
 
 ## Verification
 - bash run_weekly.sh ${DATE} ${week} --skip-deploy
 EOF
 )
+  fi
+  if [ -n "$pr_note" ]; then
+    pr_body="${pr_body}
+
+## Related Open PR
+- ${pr_note}"
   fi
 
   local pr_url
@@ -568,29 +598,80 @@ else
 fi
 
 # ══════════════════════════════════════════════════════
+# Step 2.5: 成稿确定性质量核对（失败带报错重试 1 次，仍失败阻断发刊）
+# ══════════════════════════════════════════════════════
+step 2.5 "确定性核对洞察正文"
+VERIFY_FEEDBACK="$REPORTS/verify_feedback.txt"
+rm -f "$VERIFY_FEEDBACK"
+if ! "$VENV/python" "$RADAR_DIR/verify_insights.py" \
+  --date "$DATE" \
+  --radar-dir "$RADAR_DIR" \
+  --feedback-out "$VERIFY_FEEDBACK"; then
+  warn "洞察正文确定性核对未通过，带上报错反馈重试生成一次..."
+  PROMPT_FILE="$REPORTS/intel_report_${DATE}_insights_prompt.md"
+  [ -f "$PROMPT_FILE" ] || fail "核对失败且缺少 insights_prompt.md，无法重试"
+
+  "$VENV/python" "$RADAR_DIR/analyze_insights.py" \
+    --date "$DATE" \
+    --radar-dir "$RADAR_DIR" \
+    --feedback-file "$VERIFY_FEEDBACK" \
+    2>&1 | tee "$REPORTS/insights_analysis.retry.log"
+
+  "$VENV/python" "$RADAR_DIR/verify_insights.py" \
+    --date "$DATE" \
+    --radar-dir "$RADAR_DIR" \
+    --feedback-out "$VERIFY_FEEDBACK" \
+    || fail "洞察正文确定性核对重试后仍未通过，已阻止生成页面和创建 PR"
+  echo -e "${GREEN}✓ 重试后洞察正文核对通过${NC}"
+fi
+
+# ══════════════════════════════════════════════════════
 # Step 3: 计算周号 + 提取标题
 # ══════════════════════════════════════════════════════
 step 3 "计算周号 + 提取标题"
 
 if [ "$WEEK" = "auto" ]; then
-  WEEK_NUM=$(WEBSITE_DIR="$WEBSITE_DIR" DATE="$DATE" WEEK_OFFSET="$WEEK_OFFSET" "$PYTHON_BRIEF" -c '
+  ISSUES_MAX_WEEK=$(WEBSITE_DIR="$WEBSITE_DIR" DATE="$DATE" "$PYTHON_BRIEF" -c '
 import json, pathlib, os
-offset = int(os.environ.get("WEEK_OFFSET", "0") or "0")
 issues_path = pathlib.Path(os.environ["WEBSITE_DIR"]) / "insights/.issues.json"
 if issues_path.exists():
-    issues = json.loads(issues_path.read_text())
+    issues = json.loads(issues_path.read_text(encoding="utf-8"))
     max_w = max(int(i["week"][1:]) for i in issues) if issues else 0
-    print(max_w + 1 + offset)
+    print(max_w)
 else:
     from datetime import date
     d = date.fromisoformat(os.environ["DATE"])
-    print(d.isocalendar()[1] + offset)
+    print(d.isocalendar()[1] - 1)
 ' 2>/dev/null) || {
-    warn "周号计算失败，使用 ISO 周号"
-    WEEK_NUM=$(date +%V)
+    warn "周号基线读取失败，使用 ISO 周号"
+    ISSUES_MAX_WEEK=$(( $(date +%V | sed 's/^0//') - 1 ))
   }
-  WEEK="W${WEEK_NUM}"
-  echo "  周号: ${WEEK}（自动计算）"
+
+  OPEN_PRS_FOR_WEEK="[]"
+  if [ -n "${GH_TOKEN:-}" ]; then
+    OPEN_PRS_FOR_WEEK="$(gh pr list \
+      --repo "$WEBSITE_REPO" \
+      --state open \
+      --limit 100 \
+      --json number,title,url,body,createdAt 2>/dev/null || echo "[]")"
+  fi
+
+  WEEK_INFO_JSON="$(
+    printf '%s' "$OPEN_PRS_FOR_WEEK" | \
+    PYTHONPATH="$RADAR_DIR/src${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BRIEF" \
+      "$RADAR_DIR/src/publish_pr_policy.py" \
+      resolve-week \
+      --issues-max-week "$ISSUES_MAX_WEEK" \
+      --date "$DATE" \
+      --week-offset "$WEEK_OFFSET" 2>/dev/null \
+      || printf '{"week":"W%s","earlier_open_prs":[]}' "$((ISSUES_MAX_WEEK + 1 + WEEK_OFFSET))"
+  )"
+  WEEK="$(printf '%s' "$WEEK_INFO_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin)["week"])')"
+  EARLIER_OPEN_NOTE="$(printf '%s' "$WEEK_INFO_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; prs=json.load(sys.stdin).get("earlier_open_prs") or []; print(", ".join(f"{p[\"week\"]}({p[\"url\"]})" for p in prs))')"
+  echo "  周号: ${WEEK}（自动计算，main 基线 W${ISSUES_MAX_WEEK}）"
+  if [ -n "$EARLIER_OPEN_NOTE" ]; then
+    warn "检测到前序周刊 PR 仍未合并，已顺延本周周号避免漏发: ${EARLIER_OPEN_NOTE}"
+  fi
 else
   echo "  周号: ${WEEK}（手动指定）"
 fi
@@ -654,15 +735,61 @@ cd "$WEBSITE_DIR"
 [ -f "data/i18n/en/issues.json" ] \
   || fail "英文 issues 文件未生成: data/i18n/en/issues.json"
 
-# 翻译发生在 generate_brief 之后，需再刷新一遍英文详情页与首页入口
-step 4.6 "刷新英文详情页与英文首页入口"
+# 翻译发生在 generate_brief 之后，需刷新英文详情页、双语分享图、首页入口与 llms 产物
+step 4.6 "刷新英文页、英文分享图/二维码与 llms 产物"
 cd "$WEBSITE_DIR"
 "$PYTHON_BRIEF" scripts/build.py --no-fetch --lang en insights 2>&1 || {
-  warn "英文洞察页重建失败"
+  fail "英文洞察页重建失败"
 }
+"$PYTHON_BRIEF" - "$YEAR" "$WEEK" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path("scripts").resolve()))
+from generate_brief import generate_og_image, generate_qr_image
+
+year, week = sys.argv[1], sys.argv[2]
+en_ctx_path = Path(f"data/i18n/en/contexts/{year}-{week}.json")
+zh_ctx_path = Path(f"insights/.contexts/{year}-{week}.json")
+en_ctx = json.loads(en_ctx_path.read_text(encoding="utf-8"))
+zh_ctx = json.loads(zh_ctx_path.read_text(encoding="utf-8"))
+og_ctx = {
+    "year": year,
+    "week": week,
+    "title": en_ctx.get("title") or zh_ctx.get("title", ""),
+    "date_end": en_ctx.get("date_end") or zh_ctx.get("date_end", ""),
+}
+og_en = generate_og_image(og_ctx, lang="en")
+qr_en = generate_qr_image(og_ctx, lang="en")
+if not og_en or not Path(og_en).exists():
+    raise SystemExit(f"英文 OG 图生成失败: assets/imgs/og/{year}-{week}-en.png")
+if not qr_en or not Path(qr_en).exists():
+    raise SystemExit(f"英文二维码生成失败: assets/imgs/qr/{year}-{week}-en.png")
+print(f"  ✓ 英文 OG 封面 → assets/imgs/og/{year}-{week}-en.png")
+print(f"  ✓ 英文二维码   → assets/imgs/qr/{year}-{week}-en.png")
+PY
 "$PYTHON_BRIEF" scripts/build.py --no-fetch --lang en pages 2>&1 || {
-  warn "英文主站页面重建失败"
+  fail "英文主站页面重建失败"
 }
+"$PYTHON_BRIEF" scripts/build.py --no-fetch llms 2>&1 || {
+  fail "llms.txt / llms-full.txt / llms-manifest.json 生成失败"
+}
+"$PYTHON_BRIEF" scripts/build.py --no-fetch --check 2>&1 || {
+  fail "官网数据一致性校验失败"
+}
+
+for required_asset in \
+  "assets/imgs/og/${YEAR}-${WEEK}.png" \
+  "assets/imgs/og/${YEAR}-${WEEK}-en.png" \
+  "assets/imgs/qr/${YEAR}-${WEEK}.png" \
+  "assets/imgs/qr/${YEAR}-${WEEK}-en.png" \
+  "llms.txt" \
+  ".well-known/llms.txt" \
+  "llms-full.txt" \
+  "llms-manifest.json"; do
+  [ -f "$WEBSITE_DIR/$required_asset" ] || fail "缺少必需发刊产物: $WEBSITE_DIR/$required_asset"
+done
 
 # ══════════════════════════════════════════════════════
 # Step 5: 部署

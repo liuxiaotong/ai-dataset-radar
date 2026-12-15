@@ -304,6 +304,10 @@ class HuggingFaceScraper(BaseScraper):
     async def fetch_dataset_readme(self, dataset_id: str) -> Optional[str]:
         """Fetch the README content for a dataset.
 
+        Prefers raw README.md over `/api/datasets/{id}` metadata (whose cardData
+        field is usually only YAML frontmatter) so downstream classification and
+        insights writing get the actual dataset description.
+
         Uses file-based cache with 24-hour TTL to avoid repeated API calls.
 
         Args:
@@ -314,36 +318,34 @@ class HuggingFaceScraper(BaseScraper):
         """
         # Check cache first (sync — FileCache is file-based)
         cache = get_cache()
-        cache_key = f"hf:readme:{dataset_id}"
+        cache_key = f"hf:readme:v2:{dataset_id}"
         cached = cache.get(cache_key)
         if cached is not None:
             logger.debug("Cache hit for README: %s", dataset_id)
             return cached
 
-        # Try the API endpoint first
-        url = f"{self.DATASETS_URL}/{dataset_id}"
         result = None
 
-        data = await self._http.get_json(url, headers=self.headers)
-        if data is not None:
-            # cardData often contains the README-like content
-            card_data = data.get("cardData", "")
-            if card_data:
-                result = str(card_data)
-            else:
-                # Try description
-                description = data.get("description", "")
-                if description:
-                    result = description
+        # 1. Fetch actual raw README.md first (includes full dataset card body)
+        readme_url = f"https://huggingface.co/datasets/{dataset_id}/raw/main/README.md"
+        text = await self._http.get_text(readme_url, headers=self.headers)
+        if isinstance(text, str) and text.strip():
+            result = text
 
-        # Fallback: try to fetch raw README.md
+        # 2. Fallback: API description / cardData metadata
         if not result:
-            readme_url = f"https://huggingface.co/datasets/{dataset_id}/raw/main/README.md"
-            text = await self._http.get_text(readme_url, headers=self.headers)
-            if text is not None:
-                result = text
+            url = f"{self.DATASETS_URL}/{dataset_id}"
+            data = await self._http.get_json(url, headers=self.headers)
+            if isinstance(data, dict):
+                description = data.get("description", "")
+                if isinstance(description, str) and description.strip():
+                    result = description
+                else:
+                    card_data = data.get("cardData", "")
+                    if card_data:
+                        result = str(card_data)
 
-        # Cache the result (even if None, to avoid repeated requests)
+        # Cache the result
         if result:
             cache.set(cache_key, result, README_CACHE_TTL)
 

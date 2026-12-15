@@ -48,10 +48,20 @@ REQUIRED_KEYWORDS = [
     "data quality",
     "data curation",
     "data filtering",
+    "synthetic data",
     "synthetic data generation",
     "data augmentation for llm",
     "data mixture",
     "training data",
+    # Multimodal / Vision / Embodied dataset & benchmark papers (cs.CV / cs.RO)
+    "robot learning",
+    "embodied",
+    "manipulation dataset",
+    "multimodal dataset",
+    "multimodal benchmark",
+    "vision-language dataset",
+    "vision language dataset",
+    "video benchmark",
 ]
 
 # Exclude patterns - if matched without strong signals, exclude
@@ -185,8 +195,8 @@ class PaperFilter:
             text = f"{title} {abstract}".lower()
 
             # Must contain at least one required keyword
-            has_required = any(kw in text for kw in REQUIRED_KEYWORDS)
-            if not has_required:
+            matched_keywords = [kw for kw in REQUIRED_KEYWORDS if kw in text]
+            if not matched_keywords:
                 continue
 
             # Check exclude patterns
@@ -201,6 +211,7 @@ class PaperFilter:
             # Calculate relevance score
             score = self._calculate_score(paper, text)
             paper["relevance_score"] = score
+            paper["_matched_keywords"] = matched_keywords
 
             # Categorize paper
             paper["category"] = self.categorize_paper(paper)

@@ -64,7 +64,34 @@ class ArxivScraper(BaseScraper):
         """
         super().__init__(config)
         self.limit = limit
-        self.categories = categories or ["cs.CL", "cs.LG", "cs.AI"]
+        arxiv_cfg = {}
+        if isinstance(config, dict):
+            sources_cfg = config.get("sources")
+            if isinstance(sources_cfg, dict) and isinstance(sources_cfg.get("arxiv"), dict):
+                arxiv_cfg = sources_cfg["arxiv"]
+            elif "categories" in config or "keywords" in config:
+                arxiv_cfg = config
+
+        configured_categories = arxiv_cfg.get("categories")
+        if categories:
+            self.categories = list(categories)
+        elif isinstance(configured_categories, list) and configured_categories:
+            self.categories = [str(c).strip() for c in configured_categories if str(c).strip()]
+        else:
+            self.categories = ["cs.CL", "cs.LG", "cs.AI"]
+
+        configured_keywords = arxiv_cfg.get("keywords")
+        if isinstance(configured_keywords, list) and configured_keywords:
+            terms = []
+            for kw in configured_keywords:
+                text = str(kw).strip()
+                if not text:
+                    continue
+                terms.append(text if (text.startswith('"') and text.endswith('"')) else f'"{text}"')
+            self.search_terms = terms or list(self.SEARCH_TERMS)
+        else:
+            self.search_terms = list(self.SEARCH_TERMS)
+
         self._http = http_client or AsyncHTTPClient()
 
     async def scrape(self, config: dict = None) -> list[dict]:
@@ -90,7 +117,7 @@ class ArxivScraper(BaseScraper):
         """
         # Build search query
         cat_query = " OR ".join([f"cat:{cat}" for cat in self.categories])
-        terms_query = " OR ".join([f"ti:{term} OR abs:{term}" for term in self.SEARCH_TERMS])
+        terms_query = " OR ".join([f"ti:{term} OR abs:{term}" for term in self.search_terms])
         query = f"({cat_query}) AND ({terms_query})"
         if submitted_from and submitted_until:
             clause = arxiv_submitted_clause(parse_iso_date(submitted_from), parse_iso_date(submitted_until))
@@ -180,7 +207,26 @@ class ArxivScraper(BaseScraper):
                     pass
 
             categories = [tag.term for tag in entry.get("tags", [])]
-            authors = [author.name for author in entry.get("authors", [])]
+            authors = []
+            affiliations = []
+            seen_affs = set()
+            for author in entry.get("authors", []):
+                name = author.get("name", "") if isinstance(author, dict) else getattr(author, "name", "")
+                if name:
+                    authors.append(name)
+                aff = (
+                    author.get("arxiv_affiliation") or author.get("affiliation")
+                    if isinstance(author, dict)
+                    else getattr(author, "arxiv_affiliation", None) or getattr(author, "affiliation", None)
+                )
+                if isinstance(aff, str):
+                    aff_clean = aff.strip()
+                    if aff_clean and aff_clean not in seen_affs:
+                        seen_affs.add(aff_clean)
+                        affiliations.append(aff_clean)
+            entry_aff = entry.get("arxiv_affiliation")
+            if isinstance(entry_aff, str) and entry_aff.strip() and entry_aff.strip() not in seen_affs:
+                affiliations.append(entry_aff.strip())
 
             pdf_link = None
             for link in entry.get("links", []):
@@ -188,16 +234,22 @@ class ArxivScraper(BaseScraper):
                     pdf_link = link.get("href")
                     break
 
+            base_arxiv_id = arxiv_id.split("v")[0] if "v" in arxiv_id else arxiv_id
+            abstract = entry.get("summary", "").replace("\n", " ").strip()
+
             return {
                 "source": "arxiv",
                 "id": arxiv_id,
+                "arxiv_id": base_arxiv_id,
                 "title": entry.get("title", "").replace("\n", " ").strip(),
                 "authors": authors,
-                "summary": entry.get("summary", "").replace("\n", " ").strip(),
-                "abstract": entry.get("summary", "").replace("\n", " ").strip(),
+                "affiliations": affiliations,
+                "summary": abstract,
+                "abstract": abstract,
                 "categories": categories,
                 "created_at": published,
                 "url": f"https://arxiv.org/abs/{arxiv_id}",
+                "arxiv_url": f"https://arxiv.org/abs/{base_arxiv_id}",
                 "pdf_url": pdf_link,
             }
         except Exception as e:

@@ -17,9 +17,13 @@ watched_orgs:
       hf_ids: ["anthropic", "Anthropic"]
       keywords: ["anthropic", "claude", "constitutional"]
       priority: high
-    google_deepmind:
-      hf_ids: ["google", "deepmind", "Google"]
-      keywords: ["google", "deepmind", "gemini", "palm"]
+    google:
+      hf_ids: ["google", "Google"]
+      keywords: ["google", "gemini", "palm", "gemma"]
+      priority: high
+    deepmind:
+      hf_ids: ["deepmind"]
+      keywords: ["deepmind", "alphafold", "alphazero"]
       priority: high
     meta:
       hf_ids: ["meta-llama", "facebook", "meta"]
@@ -68,6 +72,10 @@ watched_orgs:
       hf_ids: ["upstage"]
       keywords: ["upstage", "solar"]
       priority: low
+    prime_intellect:
+      hf_ids: ["PrimeIntellect"]
+      keywords: ["prime intellect", "prime-rl", "verifiers"]
+      priority: medium
 
   # Research Labs - 开源研究
   research_labs:
@@ -76,16 +84,16 @@ watched_orgs:
       keywords: ["eleuther", "pythia", "pile"]
       priority: medium
     huggingface:
-      hf_ids: ["HuggingFaceH4", "bigscience", "bigcode"]
-      keywords: ["huggingface", "zephyr", "starcoder"]
+      hf_ids: ["HuggingFaceH4", "HuggingFaceM4", "HuggingFaceTB", "bigscience", "bigcode"]
+      keywords: ["huggingface", "zephyr", "starcoder", "smollm", "idefics"]
       priority: medium
     allen_ai:
       hf_ids: ["allenai"]
       keywords: ["allen", "ai2", "olmo", "tulu"]
       priority: medium
     lmsys:
-      hf_ids: ["lmsys"]
-      keywords: ["lmsys", "vicuna", "arena"]
+      hf_ids: ["lmsys", "lmarena-ai"]
+      keywords: ["lmsys", "vicuna", "arena", "lmarena"]
       priority: medium
     nvidia:
       hf_ids: ["nvidia", "NVIDIA"]
@@ -103,6 +111,14 @@ watched_orgs:
       hf_ids: ["IDEA-Research"]
       keywords: ["idea research", "grounding dino", "dino"]
       priority: medium
+    opencompass:
+      hf_ids: ["opencompass"]
+      keywords: ["opencompass", "compassverifier"]
+      priority: medium
+    opengvlab:
+      hf_ids: ["OpenGVLab"]
+      keywords: ["opengvlab", "internvl"]
+      priority: medium
 
   # China Open Source Labs - 中国开源大模型
   china_opensource:
@@ -117,9 +133,9 @@ watched_orgs:
       keywords: ["deepseek", "深度求索"]
       priority: high
     zhipu_glm:
-      hf_ids: ["THUDM"]
-      github: ["THUDM"]
-      keywords: ["chatglm", "glm", "智谱", "zhipu"]
+      hf_ids: ["zai-org"]
+      github: ["THUDM", "zai-org"]
+      keywords: ["chatglm", "glm", "智谱", "zhipu", "zai"]
       priority: high
     baichuan:
       hf_ids: ["baichuan-inc"]
@@ -143,6 +159,11 @@ watched_orgs:
     stepfun:
       hf_ids: ["stepfun-ai"]
       keywords: ["step", "阶跃星辰"]
+      priority: medium
+    inclusion_ai:
+      hf_ids: ["inclusionAI"]
+      github: ["inclusionAI"]
+      keywords: ["inclusionai", "ling", "蚂蚁"]
       priority: medium
 
   # Global Emerging Labs - 全球新兴力量
@@ -192,6 +213,10 @@ watched_orgs:
       hf_ids: ["sambanova"]
       keywords: ["sambanova", "samba"]
       priority: low
+    servicenow:
+      hf_ids: ["ServiceNow"]
+      keywords: ["servicenow", "workarena"]
+      priority: medium
 
   # Korean & Japanese Labs - 韩日 AI 实验室
   asia_pacific:
@@ -230,18 +255,18 @@ watched_orgs:
       keywords: ["aleph alpha", "luminous", "pharia"]
       priority: low
 
-  # China Closed Source Labs - 中国闭源大模型（关键词监控）
+  # China Closed Source Labs - 中国闭源大模型（关键词监控 + 已核实 HF 组织）
   china_closedsource:
     baidu_ernie:
-      hf_ids: []
+      hf_ids: ["baidu"]
       keywords: ["文心一言", "ernie", "wenxin", "百度"]
       priority: medium
     bytedance_doubao:
-      hf_ids: []
-      keywords: ["豆包", "doubao", "云雀", "skylark", "字节"]
+      hf_ids: ["ByteDance-Seed", "ByteDance"]
+      keywords: ["豆包", "doubao", "云雀", "skylark", "字节", "seed"]
       priority: medium
     tencent_hunyuan:
-      hf_ids: []
+      hf_ids: ["tencent"]
       keywords: ["混元", "hunyuan", "腾讯"]
       priority: medium
     iflytek_spark:
@@ -249,11 +274,11 @@ watched_orgs:
       keywords: ["星火", "spark", "讯飞", "iflytek"]
       priority: medium
     moonshot_kimi:
-      hf_ids: []
+      hf_ids: ["moonshotai"]
       keywords: ["kimi", "moonshot", "月之暗面"]
       priority: medium
     sensetime:
-      hf_ids: []
+      hf_ids: ["SenseTime"]
       keywords: ["商汤", "sensetime", "日日新"]
       priority: medium
 
@@ -317,12 +342,12 @@ watched_orgs:
       keywords: ["星动纪元", "robotera"]
       priority: medium
     fourier:
-      hf_ids: []
+      hf_ids: ["FourierIntelligence"]
       github: ["FFTAI"]
       keywords: ["傅利叶", "fourier intelligence", "fourier robot"]
       priority: medium
     Galaxea:
-      hf_ids: []
+      hf_ids: ["OpenGalaxea"]
       github: ["OpenGalaxea"]
       keywords: ["星海图", "Galaxea","GalaxeaVLA"]
       priority: medium     
@@ -332,7 +357,7 @@ watched_vendors:
   # Premium Vendors - 头部供应商
   premium:
     scale_ai:
-      hf_ids: ["scaleai", "scale-ai"]
+      hf_ids: ["ScaleAI"]
       github: ["scaleapi"]
       keywords: ["scale ai", "scaleai"]
       blog_url: "https://scale.com/blog"
@@ -348,7 +373,7 @@ watched_vendors:
       hf_ids: ["sama"]
       keywords: ["sama", "samasource"]
     mercor:
-      hf_ids: []
+      hf_ids: ["mercor"]
       keywords: ["mercor"]
       blog_url: "https://www.mercor.com/blog"
     invisible:
@@ -992,23 +1017,36 @@ sources:
       # ── Research Labs ──
       - EleutherAI
       - HuggingFaceH4
+      - HuggingFaceM4
+      - HuggingFaceTB
       - bigscience
       - bigcode
       - allenai
       - lmsys
+      - lmarena-ai
       - nvidia
       - NVIDIA
+      - opencompass
+      - OpenGVLab
+      - PrimeIntellect
       # ── China Open Source ──
       - Qwen
       - qwen
       - deepseek-ai
-      - THUDM
+      - zai-org
       - baichuan-inc
       - 01-ai
       - internlm
       - Shanghai_AI_Laboratory
       - MiniMaxAI
       - stepfun-ai
+      - inclusionAI
+      - baidu
+      - ByteDance-Seed
+      - ByteDance
+      - tencent
+      - moonshotai
+      - SenseTime
       # ── Global Emerging ──
       - apple
       - microsoft
@@ -1022,6 +1060,7 @@ sources:
       - huawei-noah
       - gretelai
       - sambanova
+      - ServiceNow
       # ── Asia-Pacific ──
       - samsung
       - Samsung
@@ -1045,9 +1084,10 @@ sources:
       - unitree
       - agibot
       - agibotworld
+      - FourierIntelligence
+      - OpenGalaxea
       # ── Data Vendors ──
-      - scaleai
-      - scale-ai
+      - ScaleAI
       - surge-ai
       - surgeai
       - argilla
@@ -1057,6 +1097,7 @@ sources:
       - toloka
       - appen
       - sama
+      - mercor
       # ── China Data & Research ──
       - BAAI
       - SpeechOcean
@@ -1117,6 +1158,7 @@ sources:
       - QwenLM
       - deepseek-ai
       - THUDM
+      - zai-org
       - baichuan-inc
       - 01-ai
       - InternLM
@@ -1227,6 +1269,11 @@ sources:
       - "dataset corpus NLP"
       - "benchmark evaluation AI"
 
+  # HuggingFace Daily Papers - 每日精选论文追踪
+  hf_papers:
+    enabled: true
+    days: 7
+
 # GitHub 组织监控
 github:
   token: ${GITHUB_TOKEN}
@@ -1253,6 +1300,7 @@ github:
       - QwenLM
       - deepseek-ai
       - THUDM
+      - zai-org
       - baichuan-inc
       - 01-ai
       - InternLM
@@ -1293,10 +1341,6 @@ github:
       - kakaobrain
       - surge-ai
       - EvidentlyAI
-
-  hf_papers:
-    enabled: true
-    days: 7
 
 # =============================================================================
 # 分类器配置 | Classifier Configuration

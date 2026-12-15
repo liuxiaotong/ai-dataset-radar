@@ -1,0 +1,559 @@
+"""Regression tests for insights system fixes (data sources, quality gates, and automation)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+import analyze_insights  # noqa: E402
+import insights_verifier  # noqa: E402
+import publish_pr_policy  # noqa: E402
+import verify_insights  # noqa: E402
+from main_intel import (  # noqa: E402
+    _annotate_dataset_and_model_metadata,
+    _merge_dedup_papers,
+    fetch_dataset_readmes,
+    format_insights_prompt,
+)
+from scrapers.arxiv import ArxivScraper  # noqa: E402
+from scrapers.hf_papers import HFPapersScraper  # noqa: E402
+from scrapers.huggingface import HuggingFaceScraper  # noqa: E402
+from scrapers.modelscope import ModelScopeScraper  # noqa: E402
+from trackers.github_tracker import GitHubTracker  # noqa: E402
+
+
+# ── 1. Data source blind spots ────────────────────────────────────────
+
+
+def test_github_tracker_loads_all_seven_configured_org_groups():
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    tracker = GitHubTracker(cfg)
+
+    orgs_cfg = cfg["github"]["orgs"]
+    expected_vendors = set(orgs_cfg["data_vendors"]) | set(orgs_cfg["data_vendors_extended"])
+    expected_labs = (
+        set(orgs_cfg["ai_labs"])
+        | set(orgs_cfg["china_labs"])
+        | set(orgs_cfg["global_tech"])
+        | set(orgs_cfg["robotics"])
+        | set(orgs_cfg["research_extended"])
+    )
+
+    assert set(tracker.vendor_orgs) == expected_vendors
+    assert set(tracker.lab_orgs) == expected_labs
+    for org in ("QwenLM", "deepseek-ai", "zai-org", "apple", "Physical-Intelligence", "OpenBMB", "Toloka", "surge-ai"):
+        assert org in tracker.vendor_orgs or org in tracker.lab_orgs
+    assert len(set(tracker.vendor_orgs) | set(tracker.lab_orgs)) >= 50
+
+
+def test_config_hf_orgs_fixed_and_verified_orgs_present():
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    watched_orgs = cfg["watched_orgs"]
+    watched_vendors = cfg["watched_vendors"]
+
+    assert len(watched_orgs) == 10
+    assert "google" in watched_orgs["frontier_labs"]
+    assert "deepmind" in watched_orgs["frontier_labs"]
+    assert "google_deepmind" not in watched_orgs["frontier_labs"]
+
+    assert watched_vendors["premium"]["scale_ai"]["hf_ids"] == ["ScaleAI"]
+    assert watched_vendors["premium"]["mercor"]["hf_ids"] == ["mercor"]
+    assert watched_orgs["china_opensource"]["zhipu_glm"]["hf_ids"] == ["zai-org"]
+    assert watched_orgs["china_closedsource"]["tencent_hunyuan"]["hf_ids"] == ["tencent"]
+    assert watched_orgs["china_closedsource"]["baidu_ernie"]["hf_ids"] == ["baidu"]
+    assert watched_orgs["china_closedsource"]["moonshot_kimi"]["hf_ids"] == ["moonshotai"]
+    assert "ByteDance-Seed" in watched_orgs["china_closedsource"]["bytedance_doubao"]["hf_ids"]
+    assert watched_orgs["china_opensource"]["inclusion_ai"]["hf_ids"] == ["inclusionAI"]
+    assert "lmarena-ai" in watched_orgs["research_labs"]["lmsys"]["hf_ids"]
+    assert "HuggingFaceM4" in watched_orgs["research_labs"]["huggingface"]["hf_ids"]
+    assert "HuggingFaceTB" in watched_orgs["research_labs"]["huggingface"]["hf_ids"]
+    assert cfg["sources"]["hf_papers"]["enabled"] is True
+    assert cfg["sources"]["hf_papers"]["days"] == 7
+
+
+@pytest.mark.asyncio
+async def test_arxiv_scraper_reads_cs_cv_and_cs_ro_from_config():
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    mock_http = MagicMock()
+    captured = {}
+
+    async def fake_get_text(url):
+        captured["url"] = url
+        return """<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+          <entry>
+            <id>http://arxiv.org/abs/2612.16947v1</id>
+            <title>Robot Manipulation Dataset</title>
+            <summary>We release a new robot learning manipulation dataset.</summary>
+            <published>2026-12-10T00:00:00Z</published>
+            <author>
+              <name>Alice Smith</name>
+              <arxiv:affiliation>Stanford University</arxiv:affiliation>
+            </author>
+            <category term="cs.RO"/>
+          </entry>
+        </feed>"""
+
+    mock_http.get_text = AsyncMock(side_effect=fake_get_text)
+    scraper = ArxivScraper(limit=10, config=cfg, http_client=mock_http)
+
+    assert "cs.CV" in scraper.categories
+    assert "cs.RO" in scraper.categories
+    assert any("robot learning" in t for t in scraper.search_terms)
+
+    papers = await scraper.fetch()
+    assert "cat%3Acs.CV" in captured["url"]
+    assert "cat%3Acs.RO" in captured["url"]
+    assert len(papers) == 1
+    assert papers[0]["arxiv_id"] == "2612.16947"
+    assert papers[0]["affiliations"] == ["Stanford University"]
+
+
+@pytest.mark.asyncio
+async def test_hf_papers_scraper_fetches_configured_seven_days_and_keeps_org():
+    mock_http = MagicMock()
+    seen_dates = []
+
+    async def fake_get_json(url, params=None):
+        day = (params or {}).get("date", "none")
+        seen_dates.append(day)
+        idx = len(seen_dates)
+        return [
+            {
+                "paper": {
+                    "id": f"2612.1000{idx}",
+                    "title": f"Dataset Paper {day}",
+                    "summary": "We release a new evaluation benchmark dataset.",
+                    "authors": [{"name": "Jane Doe"}],
+                    "publishedAt": f"{day}T08:00:00.000Z" if day != "none" else "2026-12-15T08:00:00.000Z",
+                    "upvotes": idx * 5,
+                },
+                "organization": {"name": "TestLab", "fullname": "Test AI Lab"},
+                "numComments": 1,
+            }
+        ]
+
+    mock_http.get_json = AsyncMock(side_effect=fake_get_json)
+    scraper = HFPapersScraper(limit=20, days=7, http_client=mock_http)
+    papers = await scraper.fetch(end_date="2026-12-15")
+
+    assert len(seen_dates) == 7
+    assert "2026-12-15" in seen_dates
+    assert "2026-12-09" in seen_dates
+    assert len(papers) == 7
+    assert all(p["organization"] == "Test AI Lab" for p in papers)
+    assert all(p["affiliations"] == ["Test AI Lab"] for p in papers)
+    assert all(p["abstract"] == p["summary"] for p in papers)
+
+
+@pytest.mark.asyncio
+async def test_modelscope_scraper_parses_current_list_data_and_unix_timestamps():
+    mock_http = MagicMock()
+    mock_http.get_json = AsyncMock(
+        return_value={
+            "Code": 200,
+            "Success": True,
+            "Data": [
+                {
+                    "Name": "New-Bench-2026",
+                    "Owner": "BAAI",
+                    "Namespace": "BAAI",
+                    "Downloads": 1234,
+                    "Likes": 15,
+                    "GmtCreate": 1796860800,  # 2026-12-10 UTC
+                    "LastUpdatedTime": 1796947200,  # 2026-12-11 UTC
+                    "GmtModified": 1797292800,
+                    "Description": None,
+                    "ChineseName": "中文评测基准",
+                    "License": "MIT",
+                    "Tags": [
+                        {"domain": "task_categories", "task": "visual-question-answering", "label": "10k"},
+                        {"domain": "pretty_name", "task": "New-Bench-2026"},
+                    ],
+                },
+                {
+                    "Name": "Old-Untouched",
+                    "Owner": "BAAI",
+                    "Namespace": "BAAI",
+                    "Downloads": 5000,
+                    "Likes": 5,
+                    "GmtCreate": 1712738379,  # 2024-04-10
+                    "LastUpdatedTime": 1732191992,  # 2024-11-21
+                    "GmtModified": 1797292800,  # bumped by backend stat sync
+                    "Description": "Old dataset",
+                    "Tags": [],
+                },
+            ],
+        }
+    )
+
+    scraper = ModelScopeScraper(config={"watch_orgs": ["BAAI"]}, http_client=mock_http)
+    all_items = await scraper.fetch(days=None)
+    assert len(all_items) == 2
+    assert all_items[0]["id"] == "BAAI/New-Bench-2026"
+    assert all_items[0]["description"] == "中文评测基准"
+    assert all_items[0]["tags"] == ["visual-question-answering"]
+    assert all_items[0]["last_modified"].startswith("2026-12-11")
+    # Old dataset uses LastUpdatedTime (2024-11-21), not backend-bumped GmtModified
+    assert all_items[1]["last_modified"].startswith("2024-11-21")
+
+    recent_items = await scraper.fetch(days=14)
+    assert [it["id"] for it in recent_items] == ["BAAI/New-Bench-2026"]
+
+
+# ── 2. Writing context enrichment & deterministic quality gate ────────
+
+
+@pytest.mark.asyncio
+async def test_fetch_dataset_readme_prefers_raw_readme_and_prompt_includes_rich_context():
+    mock_http = MagicMock()
+    raw_readme = "---\nlicense: apache-2.0\n---\n\n# Benchmark Card\n" + ("Detailed dataset methodology explanation. " * 20)
+    mock_http.get_text = AsyncMock(return_value=raw_readme)
+    mock_http.get_json = AsyncMock(return_value={"cardData": {"license": "apache-2.0"}})
+
+    hf_scraper = HuggingFaceScraper(http_client=mock_http)
+    ds_old = {
+        "id": "nvidia/Old-Dataset",
+        "downloads": 1420,
+        "likes": 24,
+        "created_at": "2026-10-01T00:00:00Z",
+        "last_modified": "2026-12-10T00:00:00Z",
+        "activity_type": "updated",
+        "description": "",
+    }
+    ds_mirror = {
+        "id": "allenai/empty-mirror",
+        "downloads": 12,
+        "likes": 0,
+        "created_at": "2026-12-11T00:00:00Z",
+        "last_modified": "2026-12-11T00:00:00Z",
+        "activity_type": "new",
+        "description": "",
+        "readme": "---\nlicense: mit\n---\n",
+    }
+
+    await fetch_dataset_readmes([ds_old, ds_mirror], hf_scraper)
+    _annotate_dataset_and_model_metadata(
+        [ds_old, ds_mirror],
+        ref_date=insights_verifier._parse_date("2026-12-12"),
+    )
+
+    assert ds_old["older_than_30d"] is True
+    assert ds_old["mirror_suspect"] is False
+    assert ds_mirror["older_than_30d"] is False
+    assert ds_mirror["mirror_suspect"] is True
+
+    long_abstract = "A" * 520 + " final crucial conclusion sentence."
+    merged_papers = _merge_dedup_papers(
+        [
+            {
+                "source": "arxiv",
+                "id": "2612.16947v1",
+                "arxiv_id": "2612.16947",
+                "title": "CMed-Eval",
+                "authors": ["Author A", "Author B"],
+                "abstract": long_abstract,
+                "published_at": "2026-12-10",
+                "url": "https://arxiv.org/abs/2612.16947",
+            },
+            {
+                "source": "hf_papers",
+                "id": "2612.16947",
+                "arxiv_id": "2612.16947",
+                "title": "CMed-Eval",
+                "organization": "Shanghai AI Lab",
+                "affiliations": ["Shanghai AI Lab"],
+                "upvotes": 42,
+                "summary": "Short summary",
+            },
+        ]
+    )
+    assert len(merged_papers) == 1
+    assert merged_papers[0]["organization"] == "Shanghai AI Lab"
+    assert len(merged_papers[0]["abstract"]) > 520
+
+    prompt = format_insights_prompt(
+        all_datasets=[ds_old, ds_mirror],
+        blog_activity=[],
+        github_activity=[],
+        papers=merged_papers,
+        datasets_by_type={},
+        lab_activity={"labs": {"research_labs": {"nvidia": {"datasets": [ds_old], "models": []}, "allen_ai": {"datasets": [ds_mirror], "models": []}}}},
+        period={"start": "2026-12-05", "end": "2026-12-12"},
+    )
+
+    assert "Detailed dataset methodology explanation." in prompt
+    assert "禁止写成累计下载" in prompt
+    assert "疑似镜像/无正文说明" in prompt
+    assert "final crucial conclusion sentence." in prompt
+    assert "arXiv:2612.16947" in prompt
+    assert "作者: Author A, Author B" in prompt
+    assert "作者机构: Shanghai AI Lab" in prompt
+
+
+def _sample_scan_report():
+    return {
+        "period": {"days": 7, "start": "2026-12-05T00:00:00", "end": "2026-12-12T00:00:00"},
+        "datasets": [
+            {
+                "id": "internlm/Sage-Med-Preview-Eval-Data",
+                "source": "huggingface",
+                "downloads": 318,
+                "likes": 2,
+                "created_at": "2026-12-10T00:00:00Z",
+                "last_modified": "2026-12-10T00:00:00Z",
+                "activity_type": "new",
+                "older_than_30d": False,
+            },
+            {
+                "id": "nvidia/Nemotron-Hierarchy-v1",
+                "source": "huggingface",
+                "downloads": 622,
+                "likes": 8,
+                "created_at": "2026-10-22T00:00:00Z",
+                "last_modified": "2026-12-08T00:00:00Z",
+                "activity_type": "updated",
+                "older_than_30d": True,
+            },
+        ],
+        "github_activity": [
+            {
+                "org": "google-deepmind",
+                "repos_updated": [
+                    {
+                        "name": "science-skills",
+                        "full_name": "google-deepmind/science-skills",
+                        "url": "https://github.com/google-deepmind/science-skills",
+                        "stars": 3794,
+                    }
+                ],
+            }
+        ],
+        "papers": [
+            {
+                "source": "arxiv",
+                "id": "2612.16947v1",
+                "arxiv_id": "2612.16947",
+                "title": "CMed-Eval",
+                "url": "https://arxiv.org/abs/2612.16947",
+            }
+        ],
+    }
+
+
+def test_verifier_passes_clean_report_and_catches_all_target_defects(tmp_path):
+    report = _sample_scan_report()
+    clean_md = """### 1. 关键发现
+
+#### 1.1 InternLM 于12月10日公开 Sage-Med 评估档案 [P0]
+
+- **详情**：`internlm/Sage-Med-Preview-Eval-Data` 于 2026-12-10 发布，下载量为 318。论文《CMed-Eval》（`arXiv:2612.16947`）同日发表。历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，本期于 2026-12-08 更新元数据，近 30 天下载 622。同期仓库 `google-deepmind/science-skills` 达 3,794 星。
+- **商业意义**：医疗评估正从知识答题转向临床应用与人类判断复核。
+
+### 3.1 数据需求信号
+
+| 数据类型 | 需求信号 | 需求强度 | 与上期变化 |
+| --- | --- | --- | --- |
+| 中文医疗评估 | Sage-Med 与 CMed-Eval 同日发布 | 🔴极强 | 新增 |
+"""
+    assert insights_verifier.verify_insights_text(clean_md, report) == []
+
+    bad_md = """### 1. 关键发现
+
+#### 1.1 历史更新写成新发布 [P0]
+
+- **详情**：`nvidia/Nemotron-Hierarchy-v1` 于 2026-12-08 发布，累计下载 622 次。另有编造数据集 `fakeorg/hallucinated-ds` 和未出现论文 `arXiv:2612.99999`。扫描材料中的记录显示所给数据卡摘要不足以确认。
+- **商业意义**：集识光年应优先验证客户需求，仍需客户访谈验证，不宜大规模招募专家。
+
+### 3.1 数据需求信号
+
+| 数据类型 | 需求信号 | 需求强度 | 与上期变化 |
+| --- | --- | --- | --- |
+| 测试 | 测试 | 🟠强 | 新增 |
+"""
+    violations = insights_verifier.verify_insights_text(bad_md, report)
+    codes = {v.code for v in violations}
+    assert "UNVERIFIED_IDENTIFIER" in codes
+    assert "UNVERIFIED_ARXIV_ID" in codes
+    assert "OLDER_30D_CUMULATIVE_DOWNLOAD" in codes
+    assert "UPDATED_AS_NEW_RELEASE" in codes
+    assert "FORBIDDEN_INTERNAL_TONE" in codes
+
+    # Verify CLI writes feedback file and returns non-zero on failure
+    insights_file = tmp_path / "insights.md"
+    report_file = tmp_path / "report.json"
+    feedback_file = tmp_path / "feedback.txt"
+    insights_file.write_text(bad_md, encoding="utf-8")
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    rc = verify_insights.main(
+        [
+            "--insights", str(insights_file),
+            "--report-json", str(report_file),
+            "--feedback-out", str(feedback_file),
+        ]
+    )
+    assert rc == 1
+    assert feedback_file.exists()
+    fb_text = feedback_file.read_text(encoding="utf-8")
+    assert "fakeorg/hallucinated-ds" in fb_text
+    assert "arXiv:2612.99999" in fb_text
+
+
+# ── 3. LLM fallback routing & PR policy & run_weekly contract ─────────
+
+
+def test_analyze_insights_falls_back_to_anthropic_without_leaking_secrets(monkeypatch, capsys):
+    for var in (
+        "INSIGHTS_OPENAI_API_KEY",
+        "SENTINEL_CODEX_API_KEY",
+        "INSIGHTS_OPENAI_BASE_URL",
+        "OPENAI_BASE_URL",
+        "LLM_BASE_URL",
+        "INSIGHTS_OPENAI_MODEL",
+        "OPENAI_MODEL",
+        "LLM_MODEL",
+        "INSIGHTS_MODEL",
+        "INSIGHTS_BASE_URL",
+        "SENTINEL_ANTHROPIC_BASE_URL",
+        "ANTHROPIC_BASE_URL",
+        "SENTINEL_BASE_URL",
+        "INSIGHTS_API_KEY",
+        "SENTINEL_ANTHROPIC_KEY",
+        "ANTHROPIC_API_KEY",
+        "LLM_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setattr(analyze_insights, "HAS_CREW", False)
+    monkeypatch.setenv("SENTINEL_CODEX_API_KEY", "kly-proxy-CODEX-SECRET-123")
+    monkeypatch.setenv("INSIGHTS_OPENAI_MODEL", "gpt-6.1-sol")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-BACKUP-SECRET-456")
+
+    configs = analyze_insights.detect_api_configs()
+    assert len(configs) == 2
+    assert configs[0]["provider"] == "openai_compatible"
+    assert configs[1]["provider"] == "anthropic"
+    assert configs[1]["base_url"] == "https://api.anthropic.com"
+
+    captured_anthropic = {}
+
+    def fake_codex(*args, **kwargs):
+        req = httpx.Request("POST", "https://sentinel.knowlyr.com/v1/chat/completions")
+        resp = httpx.Response(403, request=req, text="forbidden kly-proxy-CODEX-SECRET-123")
+        raise httpx.HTTPStatusError("403 forbidden kly-proxy-CODEX-SECRET-123", request=req, response=resp)
+
+    def fake_anthropic(**kwargs):
+        captured_anthropic.update(kwargs)
+        return "### 1. 关键发现\nfallback ok"
+
+    monkeypatch.setattr(analyze_insights, "_openai_chat_completion", fake_codex)
+    monkeypatch.setattr(analyze_insights, "_anthropic_completion", fake_anthropic)
+
+    text, used_cfg, used_model = analyze_insights.invoke_with_fallback(
+        configs,
+        system_prompt="sys",
+        user_message="msg",
+        requested_model=analyze_insights.DEFAULT_ANTHROPIC_MODEL,
+        default_model=analyze_insights.DEFAULT_ANTHROPIC_MODEL,
+        max_tokens=1024,
+        max_attempts=2,
+    )
+
+    assert "fallback ok" in text
+    assert used_cfg["provider"] == "anthropic"
+    assert used_model == analyze_insights.DEFAULT_ANTHROPIC_MODEL
+    assert captured_anthropic["model"] == analyze_insights.DEFAULT_ANTHROPIC_MODEL
+
+    out_err = capsys.readouterr()
+    combined = out_err.out + out_err.err
+    assert "kly-proxy-CODEX-SECRET-123" not in combined
+    assert "sk-ant-BACKUP-SECRET-456" not in combined
+
+
+def test_publish_pr_policy_prevents_next_week_loss_and_handles_broken_same_week_pr():
+    open_earlier = [
+        {
+            "number": 178,
+            "title": "前沿洞察 W39：前一周未合并",
+            "url": "https://github.com/liuxiaotong/knowlyr-website/pull/178",
+            "body": "- publish Frontier Insights W39 through 2026-11-28 in zh/en",
+            "createdAt": "2026-11-28T02:15:00Z",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "BLOCKED",
+            "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}],
+        }
+    ]
+    # Next Saturday (2026-12-05) while W39 is still open and main max is W38: must advance to W40!
+    week_res = publish_pr_policy.resolve_auto_week(38, open_earlier, "2026-12-05")
+    assert week_res["week"] == "W40"
+    assert len(week_res["earlier_open_prs"]) == 1
+
+    # Same-week PR (#207) is conflicting & CI failed: keep W41 and open a fresh PR on a new branch
+    broken_same_week = [
+        {
+            "number": 207,
+            "title": "前沿洞察 W41：旧自动草稿",
+            "url": "https://github.com/liuxiaotong/knowlyr-website/pull/207",
+            "body": "- publish Frontier Insights W41 through 2026-12-12 in zh/en",
+            "createdAt": "2026-12-12T02:20:00Z",
+            "mergeable": "CONFLICTING",
+            "mergeStateStatus": "DIRTY",
+            "statusCheckRollup": [{"name": "CI", "conclusion": "FAILURE"}],
+        }
+    ]
+    same_week_res = publish_pr_policy.resolve_auto_week(40, broken_same_week, "2026-12-12")
+    assert same_week_res["week"] == "W41"
+    decision = publish_pr_policy.decide_pr_action("W41", "2026-12-12", broken_same_week)
+    assert decision["action"] == "create"
+    assert decision["reason"] == "existing_pr_unhealthy"
+
+    # Healthy same-date PR skips redundant duplicate
+    healthy_same_week = [
+        {
+            "number": 230,
+            "title": "前沿洞察 W42：健康草稿",
+            "url": "https://github.com/liuxiaotong/knowlyr-website/pull/230",
+            "body": "- publish Frontier Insights W42 through 2026-12-19 in zh/en",
+            "createdAt": "2026-12-19T02:20:00Z",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}],
+        }
+    ]
+    healthy_decision = publish_pr_policy.decide_pr_action("W42", "2026-12-19", healthy_same_week)
+    assert healthy_decision["action"] == "skip_healthy_same_date"
+
+
+def test_run_weekly_sh_commits_all_required_assets_and_never_mutates_existing_prs():
+    script = (ROOT / "run_weekly.sh").read_text(encoding="utf-8")
+    for expected in (
+        'assets/imgs/og/${year}-${week}-en.png',
+        'assets/imgs/qr/${year}-${week}-en.png',
+        '"llms.txt"',
+        '".well-known/llms.txt"',
+        '"llms-full.txt"',
+        '"llms-manifest.json"',
+        "scripts/build.py --no-fetch llms",
+        "verify_insights.py",
+        "--feedback-file",
+        "publish_pr_policy.py",
+    ):
+        assert expected in script, f"Missing expected entry in run_weekly.sh: {expected}"
+
+    # Must never force-push, close, or edit existing PRs
+    assert "--force" not in script.replace("worktree remove --force", "")
+    assert "gh pr close" not in script
+    assert "gh pr edit" not in script

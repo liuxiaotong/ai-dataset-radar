@@ -187,6 +187,7 @@ def restrict_to_window(
     gh_trending: dict,
     producthunt: dict,
     papers: list,
+    modelscope_datasets: Optional[list] = None,
 ) -> dict[str, Any]:
     """Drop items whose dates fall outside ``window``. Undated items are dropped."""
     labs = _filter_org_tree(
@@ -248,6 +249,7 @@ def restrict_to_window(
             "metadata": (hn_activity or {}).get("metadata") or {},
         },
         "kaggle_datasets": _filter_list(kaggle_datasets, window, ("last_modified", "created_at")),
+        "modelscope_datasets": _filter_list(modelscope_datasets or [], window, ("last_modified", "created_at")),
         "semantic_scholar_papers": _filter_list(
             semantic_scholar_papers, window, ("publication_date", "published_at", "created_at")
         ),
