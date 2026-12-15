@@ -43,8 +43,8 @@ jobs:
       GH_TOKEN: ${{ secrets.WEBSITE_PUBLISH_TOKEN }}
       # The radar uses GITHUB_TOKEN for public API rate-limit headroom.
       GITHUB_TOKEN: ${{ github.token }}
+      # Insight writing and EN translation only use the Sentinel Codex route.
       SENTINEL_CODEX_API_KEY: ${{ secrets.SENTINEL_CODEX_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       # Upstream Codex (ChatGPT account) rejects gpt-5.5/gpt-5.4 with
       # model_not_found since late Oct 2026; gpt-6.1-sol is accepted.
       INSIGHTS_OPENAI_MODEL: gpt-6.1-sol
@@ -65,8 +65,8 @@ jobs:
             echo "::error::WEBSITE_PUBLISH_TOKEN is not configured; cannot checkout or open the website PR."
             exit 1
           fi
-          if [[ -z "${SENTINEL_CODEX_API_KEY:-}" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
-            echo "::error::Set SENTINEL_CODEX_API_KEY or ANTHROPIC_API_KEY for insight generation."
+          if [[ -z "${SENTINEL_CODEX_API_KEY:-}" ]]; then
+            echo "::error::SENTINEL_CODEX_API_KEY is not configured; insight writing and translation need the Sentinel Codex route."
             exit 1
           fi
           gh api "repos/${WEBSITE_REPO}" --jq '.full_name' >/dev/null

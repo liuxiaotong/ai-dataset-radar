@@ -415,72 +415,165 @@ def test_verifier_passes_clean_report_and_catches_all_target_defects(tmp_path):
 # ── 3. LLM fallback routing & PR policy & run_weekly contract ─────────
 
 
-def test_analyze_insights_falls_back_to_anthropic_without_leaking_secrets(monkeypatch, capsys):
-    for var in (
-        "INSIGHTS_OPENAI_API_KEY",
-        "SENTINEL_CODEX_API_KEY",
-        "INSIGHTS_OPENAI_BASE_URL",
-        "OPENAI_BASE_URL",
-        "LLM_BASE_URL",
-        "INSIGHTS_OPENAI_MODEL",
-        "OPENAI_MODEL",
-        "LLM_MODEL",
-        "INSIGHTS_MODEL",
-        "INSIGHTS_BASE_URL",
-        "SENTINEL_ANTHROPIC_BASE_URL",
-        "ANTHROPIC_BASE_URL",
-        "SENTINEL_BASE_URL",
-        "INSIGHTS_API_KEY",
-        "SENTINEL_ANTHROPIC_KEY",
-        "ANTHROPIC_API_KEY",
-        "LLM_API_KEY",
-    ):
-        monkeypatch.delenv(var, raising=False)
+_INSIGHTS_ROUTE_ENV_VARS = (
+    "INSIGHTS_OPENAI_API_KEY",
+    "SENTINEL_CODEX_API_KEY",
+    "INSIGHTS_OPENAI_BASE_URL",
+    "OPENAI_BASE_URL",
+    "LLM_BASE_URL",
+    "INSIGHTS_OPENAI_MODEL",
+    "OPENAI_MODEL",
+    "LLM_MODEL",
+    "INSIGHTS_MODEL",
+    "INSIGHTS_BASE_URL",
+    "SENTINEL_ANTHROPIC_BASE_URL",
+    "ANTHROPIC_BASE_URL",
+    "SENTINEL_BASE_URL",
+    "INSIGHTS_API_KEY",
+    "SENTINEL_ANTHROPIC_KEY",
+    "ANTHROPIC_API_KEY",
+    "LLM_API_KEY",
+    "INSIGHTS_ANTHROPIC_MODEL",
+)
 
-    monkeypatch.setattr(analyze_insights, "HAS_CREW", False)
+
+def _set_all_anthropic_env(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-BACKUP-SECRET-456")
+    monkeypatch.setenv("INSIGHTS_API_KEY", "kly-proxy-INSIGHTS-ANTHROPIC-789")
+    monkeypatch.setenv("SENTINEL_ANTHROPIC_KEY", "kly-proxy-ANTHROPIC-TUNNEL-012")
+    monkeypatch.setenv("LLM_API_KEY", "sk-ant-LLM-345")
+    monkeypatch.setenv("INSIGHTS_BASE_URL", "https://api.anthropic.com")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+    monkeypatch.setenv("SENTINEL_ANTHROPIC_BASE_URL", "https://sentinel.knowlyr.com")
+    monkeypatch.setenv("SENTINEL_BASE_URL", "https://sentinel.knowlyr.com")
+    monkeypatch.setenv("INSIGHTS_ANTHROPIC_MODEL", "claude-opus-4-20250514")
+
+
+def test_analyze_insights_routes_only_through_sentinel_codex(monkeypatch):
+    for var in _INSIGHTS_ROUTE_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    _set_all_anthropic_env(monkeypatch)
+
+    # Anthropic keys alone never produce a writing route.
+    assert analyze_insights.detect_api_configs() == []
+    assert analyze_insights.detect_api_config() is None
+
+    monkeypatch.setenv("SENTINEL_CODEX_API_KEY", "kly-proxy-CODEX-SECRET-123")
+    configs = analyze_insights.detect_api_configs()
+    assert len(configs) == 1
+    assert configs[0]["provider"] == "openai_compatible"
+    assert configs[0]["base_url"] == analyze_insights.DEFAULT_SENTINEL_OPENAI_BASE_URL
+    assert configs[0]["model"] == analyze_insights.DEFAULT_CODEX_MODEL
+    assert "anthropic" not in json.dumps(configs).lower()
+    assert "claude" not in json.dumps(configs).lower()
+
+    # No Anthropic SDK path, backup model, or crew SSOT route is left in the module.
+    for name in (
+        "_anthropic_completion",
+        "DEFAULT_ANTHROPIC_MODEL",
+        "HAS_CREW",
+        "resolve_model_config",
+        "invoke_with_fallback",
+    ):
+        assert not hasattr(analyze_insights, name), name
+
+
+def test_analyze_insights_codex_failure_does_not_fall_back_or_leak_secrets(monkeypatch, capsys):
+    for var in _INSIGHTS_ROUTE_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    _set_all_anthropic_env(monkeypatch)
     monkeypatch.setenv("SENTINEL_CODEX_API_KEY", "kly-proxy-CODEX-SECRET-123")
     monkeypatch.setenv("INSIGHTS_OPENAI_MODEL", "gpt-6.1-sol")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-BACKUP-SECRET-456")
 
     configs = analyze_insights.detect_api_configs()
-    assert len(configs) == 2
-    assert configs[0]["provider"] == "openai_compatible"
-    assert configs[1]["provider"] == "anthropic"
-    assert configs[1]["base_url"] == "https://api.anthropic.com"
+    assert [c["provider"] for c in configs] == ["openai_compatible"]
 
-    captured_anthropic = {}
+    calls = []
 
-    def fake_codex(*args, **kwargs):
+    def fake_codex(**kwargs):
+        calls.append(kwargs["model"])
         req = httpx.Request("POST", "https://sentinel.knowlyr.com/v1/chat/completions")
         resp = httpx.Response(403, request=req, text="forbidden kly-proxy-CODEX-SECRET-123")
         raise httpx.HTTPStatusError("403 forbidden kly-proxy-CODEX-SECRET-123", request=req, response=resp)
 
-    def fake_anthropic(**kwargs):
-        captured_anthropic.update(kwargs)
-        return "### 1. 关键发现\nfallback ok"
-
+    poisoned_anthropic = MagicMock()
+    monkeypatch.setitem(sys.modules, "anthropic", poisoned_anthropic)
     monkeypatch.setattr(analyze_insights, "_openai_chat_completion", fake_codex)
-    monkeypatch.setattr(analyze_insights, "_anthropic_completion", fake_anthropic)
 
-    text, used_cfg, used_model = analyze_insights.invoke_with_fallback(
-        configs,
-        system_prompt="sys",
-        user_message="msg",
-        requested_model=analyze_insights.DEFAULT_ANTHROPIC_MODEL,
-        default_model=analyze_insights.DEFAULT_ANTHROPIC_MODEL,
-        max_tokens=1024,
-        max_attempts=2,
-    )
+    with pytest.raises(httpx.HTTPStatusError):
+        analyze_insights.invoke_insights_model(
+            configs,
+            system_prompt="sys",
+            user_message="msg",
+            requested_model=None,
+            max_tokens=1024,
+            max_attempts=2,
+        )
 
-    assert "fallback ok" in text
-    assert used_cfg["provider"] == "anthropic"
-    assert used_model == analyze_insights.DEFAULT_ANTHROPIC_MODEL
-    assert captured_anthropic["model"] == analyze_insights.DEFAULT_ANTHROPIC_MODEL
+    # 403 is not retried and there is no second route to switch to.
+    assert calls == ["gpt-6.1-sol"]
+    assert not poisoned_anthropic.mock_calls
+
+    # A stray non-Codex route handed in by a caller is refused, not called.
+    with pytest.raises(RuntimeError, match="只走 Sentinel Codex"):
+        analyze_insights.invoke_insights_model(
+            [
+                {
+                    "provider": "anthropic",
+                    "base_url": "https://api.anthropic.com",
+                    "api_key": "sk-ant-BACKUP-SECRET-456",
+                    "model": "claude-opus-4-20250514",
+                    "source": "Anthropic API (direct)",
+                }
+            ],
+            system_prompt="sys",
+            user_message="msg",
+            requested_model=None,
+            max_tokens=1024,
+        )
+    assert not poisoned_anthropic.mock_calls
 
     out_err = capsys.readouterr()
     combined = out_err.out + out_err.err
     assert "kly-proxy-CODEX-SECRET-123" not in combined
     assert "sk-ant-BACKUP-SECRET-456" not in combined
+
+
+def test_analyze_insights_model_override_never_sends_claude_names_to_codex(monkeypatch):
+    calls = []
+
+    def fake_codex(**kwargs):
+        calls.append(kwargs["model"])
+        return "### 1. 关键发现\nok"
+
+    monkeypatch.setattr(analyze_insights, "_openai_chat_completion", fake_codex)
+    route = {
+        "provider": "openai_compatible",
+        "base_url": "https://sentinel.knowlyr.com/v1",
+        "api_key": "kly-proxy-test",
+        "model": "gpt-6.1-sol",
+        "source": "Codex route",
+    }
+
+    _, _, used = analyze_insights.invoke_insights_model(
+        [route], system_prompt="s", user_message="m", requested_model="claude-opus-4-20250514", max_tokens=16
+    )
+    assert used == "gpt-6.1-sol"
+    _, _, used = analyze_insights.invoke_insights_model(
+        [route], system_prompt="s", user_message="m", requested_model="gpt-7-test", max_tokens=16
+    )
+    assert used == "gpt-7-test"
+    _, _, used = analyze_insights.invoke_insights_model(
+        [route], system_prompt="s", user_message="m", requested_model=None, max_tokens=16
+    )
+    assert used == "gpt-6.1-sol"
+    assert calls == ["gpt-6.1-sol", "gpt-7-test", "gpt-6.1-sol"]
+
+
+def test_weekly_insights_workflow_has_no_anthropic_key():
+    workflow = (ROOT / ".github" / "workflows" / "weekly-insights.yml").read_text(encoding="utf-8")
+    assert "ANTHROPIC" not in workflow.upper()
+    assert "SENTINEL_CODEX_API_KEY: ${{ secrets.SENTINEL_CODEX_API_KEY }}" in workflow
 
 
 def test_publish_pr_policy_prevents_next_week_loss_and_handles_broken_same_week_pr():

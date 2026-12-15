@@ -22,7 +22,6 @@ def test_codex_default_model_is_gpt_6_1_sol(monkeypatch):
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SENTINEL_CODEX_API_KEY", "kly-proxy-test")
-    monkeypatch.setattr(analyze_insights, "HAS_CREW", False)
 
     config = analyze_insights.detect_api_config()
 
