@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 WEEK_TITLE_RE = re.compile(r"^前沿洞察\s*(W\d+)\s*[：:]")
 
@@ -152,7 +152,7 @@ def build_pr_block(
         f"已挂：{format_hours(hours)}（{created}）",
         "卡在：",
         reason_lines,
-        "影响：上一期不合，下一期不会生成新 PR",
+        "影响：该期周刊尚未发布；后续周刊仍会顺延周号生成新 PR",
     ]
     if dup_note:
         lines.append(dup_note)
@@ -259,6 +259,90 @@ def build_run_failure_card(
         "header": {
             "title": {"tag": "plain_text", "content": "情报周刊生成失败"},
             "template": "red",
+        },
+        "elements": elements,
+    }
+
+
+def _plain_lark_text(value: Any) -> str:
+    """Strip backticks and normalize whitespace for Feishu lark_md plain lines."""
+    return re.sub(r"\s+", " ", str(value or "").replace("`", "")).strip()
+
+
+def build_pr_opened_card(
+    *,
+    week: str,
+    title: str,
+    pr_url: str,
+    report_date: str = "",
+    summary: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build the same-day Feishu private-DM card when a weekly insights PR is opened.
+
+    Avoids backticks and ``- `` bullets because Feishu's lark_md renders them
+    literally. Does not change the merge gate: reminds Kai to review and merge.
+    """
+    summary = summary or {}
+    window = summary.get("window") if isinstance(summary.get("window"), Mapping) else {}
+    window_label = _plain_lark_text(window.get("label")) or (
+        f"截至 {report_date}" if report_date else "本期"
+    )
+    source_status = _plain_lark_text(summary.get("source_status")) or "未提供"
+    counts_brief = _plain_lark_text(summary.get("counts_brief"))
+    verify = summary.get("verify") if isinstance(summary.get("verify"), Mapping) else {}
+    verify_status = _plain_lark_text(verify.get("short_status") or verify.get("status")) or "已通过"
+    warnings = summary.get("warnings") if isinstance(summary.get("warnings"), list) else []
+    warnings_status = f"{len(warnings)} 项（详见 PR 正文）" if warnings else "无"
+    llm_writing = _plain_lark_text(summary.get("llm_writing"))
+    changes = summary.get("changes") if isinstance(summary.get("changes"), Mapping) else {}
+    changes_status = _plain_lark_text(changes.get("summary"))
+    pr_note = _plain_lark_text(summary.get("pr_note"))
+    needs_attention = bool(summary.get("needs_attention"))
+
+    clean_week = _plain_lark_text(week) or "?"
+    clean_title = _plain_lark_text(title)
+    heading = f"**前沿洞察 {clean_week}：{clean_title}**" if clean_title else f"**前沿洞察 {clean_week}**"
+
+    lines = [
+        heading,
+        f"· 窗口：{window_label}",
+        f"· 来源：{source_status}",
+    ]
+    if counts_brief:
+        lines.append(f"· 条数：{counts_brief}")
+    lines.append(f"· 核对：{verify_status}")
+    lines.append(f"· 质量告警：{warnings_status}")
+    if llm_writing:
+        lines.append(f"· 通道：{llm_writing}")
+    if changes_status:
+        lines.append(f"· 对比：{changes_status}")
+    if pr_note:
+        lines.append(f"· 关联 PR：{pr_note}")
+    lines.append("· PR 已开出且未自动合并，请在审稿确认后合入官网")
+
+    elements: List[Dict[str, Any]] = [
+        {"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}},
+    ]
+    if pr_url:
+        elements.append(
+            {
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": f"打开 PR {clean_week}"},
+                        "type": "primary",
+                        "url": pr_url,
+                    }
+                ],
+            }
+        )
+
+    return {
+        "config": {"wide_screen_mode": True},
+        "header": {
+            "title": {"tag": "plain_text", "content": f"情报周刊 {clean_week} PR 已开出，待审稿"},
+            "template": "orange" if needs_attention else "blue",
         },
         "elements": elements,
     }

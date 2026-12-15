@@ -33,6 +33,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   generate:
@@ -56,6 +57,22 @@ jobs:
     steps:
       - name: Check out radar
         uses: actions/checkout@v5
+
+      - name: Determine run mode
+        id: run_mode
+        shell: bash
+        env:
+          INPUT_WINDOW_START: ${{ inputs.window_start }}
+          INPUT_WINDOW_END: ${{ inputs.window_end }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${INPUT_WINDOW_START}" && -z "${INPUT_WINDOW_END}" ]]; then
+            echo "is_live=true" >> "$GITHUB_OUTPUT"
+            echo "Run mode: live"
+          else
+            echo "is_live=false" >> "$GITHUB_OUTPUT"
+            echo "Run mode: backfill (${INPUT_WINDOW_START} .. ${INPUT_WINDOW_END})"
+          fi
 
       - name: Validate automation secrets
         shell: bash
@@ -99,6 +116,60 @@ jobs:
           "$RUNNER_TEMP/weekly-venv/bin/pip" install jinja2 mistune bleach tinycss2 pillow "qrcode[pil]"
           "$RUNNER_TEMP/weekly-venv/bin/python" -m playwright install --with-deps chromium
 
+      - name: Find previous live scan state
+        id: find_state
+        if: steps.run_mode.outputs.is_live == 'true'
+        shell: bash
+        env:
+          # Override job-level WEBSITE_PUBLISH_TOKEN so we query this repo with actions: read.
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          set +e
+          run_id="$(python3 src/weekly_state.py find-run \
+            --repo "${GITHUB_REPOSITORY}" \
+            --branch main \
+            --exclude-run-id "${CURRENT_RUN_ID}")"
+          rc=$?
+          set -e
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::warning::Failed to query previous live scan state (exit=${rc}); continuing without previous state."
+            echo "run_id=" >> "$GITHUB_OUTPUT"
+          elif [[ -z "$run_id" ]]; then
+            echo "No previous live scan state artifact found; continuing without previous state."
+            echo "run_id=" >> "$GITHUB_OUTPUT"
+          else
+            echo "Found previous live scan state from workflow run ${run_id}."
+            echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download previous live scan state
+        id: download_state
+        if: steps.run_mode.outputs.is_live == 'true' && steps.find_state.outputs.run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: weekly-insights-state
+          run-id: ${{ steps.find_state.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/weekly-state-in
+
+      - name: Restore previous live scan state
+        if: steps.run_mode.outputs.is_live == 'true' && steps.find_state.outputs.run_id != '' && steps.download_state.outcome == 'success'
+        shell: bash
+        run: |
+          set +e
+          python3 src/weekly_state.py restore \
+            --source "${RUNNER_TEMP}/weekly-state-in" \
+            --data-dir "${RADAR_DIR}/data" \
+            --remove-existing-watermarks
+          rc=$?
+          set -e
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::warning::Failed to restore previous live scan state (exit=${rc}); continuing without previous state."
+          fi
+          rm -f "${RADAR_DIR}/data/watermarks.json"
+
       - name: Generate and open the website PR
         env:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
@@ -117,6 +188,25 @@ jobs:
             args+=(--week-offset="${{ inputs.week_offset }}")
           fi
           bash run_weekly.sh "${args[@]}"
+
+      - name: Stage live scan state for next run
+        if: success() && steps.run_mode.outputs.is_live == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/weekly-state-out"
+          python3 src/weekly_state.py stage \
+            --data-dir "${RADAR_DIR}/data" \
+            --dest "${RUNNER_TEMP}/weekly-state-out"
+
+      - name: Upload live scan state
+        if: success() && steps.run_mode.outputs.is_live == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-insights-state
+          path: ${{ runner.temp }}/weekly-state-out
+          retention-days: 90
+          if-no-files-found: warn
 
       - name: Upload generation evidence
         if: always()

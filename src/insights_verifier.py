@@ -217,9 +217,43 @@ _CUMULATIVE_DOWNLOAD_RE = re.compile(
     re.IGNORECASE,
 )
 _NEGATED_CUMULATIVE_RE = re.compile(
-    r"(?:非|并非|不是|不等同于|不要写成|勿写成)\s*(?:累计下载|总下载|cumulative\s+downloads?|total\s+downloads?)",
+    r"(?:非|并非|不是|不等同于|不要写成|勿写成)\s*(?:累计下载|总下载量?|总计下载|总共下载|历史总下载|cumulative\s+downloads?|total\s+downloads?)",
     re.IGNORECASE,
 )
+_NUM_TOKEN = r"\d[\d,]*(?:\.\d+)?(?:\s*(?:万|亿|千|百|余|[kKmMbB](?![A-Za-z])))?\+?"
+_NUM_BOUNDARY = (
+    r"(?!(?:\d|[.,]\d|\s*(?:万|亿|千|百|余|[kKmMbB](?![A-Za-z]))))"
+    r"(?!\s*(?:%|[-/]\d|年|月|日|天|小时|分钟|秒|位|个|条|种|项|份|套|组|批|页|篇|款|版|步|轮|层|倍|"
+    r"[KMGTPE]i?B\b|B\b|bits?\b|bytes?\b|bps\b|MB/s|GB/s|KB/s|ms\b))"
+)
+_DOWNLOAD_COUNT_RE = re.compile(
+    rf"(?:"
+    rf"下载(?:量|次数|数)?"
+    rf"(?:（[^）]{{0,24}}）|\([^)]{{0,24}}\))?"
+    rf"(?:\s*[:：=]\s*|\s*(?:分别)?(?:约为|约达|约有|约|已达|达到|达|高达|超过约|超过|超|逾|突破|仅为|仅|为|是|有|不足|低于|在)\s*|\s*)"
+    rf"{_NUM_TOKEN}{_NUM_BOUNDARY}(?:\s*次)?"
+    rf"|"
+    rf"被下载\s*{_NUM_TOKEN}{_NUM_BOUNDARY}\s*次"
+    rf"|"
+    rf"(?<![\d./-]){_NUM_TOKEN}\s*次下载"
+    rf"|"
+    rf"\bdownloads?(?:\s*\([^)]{{0,24}}\))?(?:\s*[:：=]\s*|\s+(?:of|at|is|are|reached|reaches|over|about|around)\s+){_NUM_TOKEN}{_NUM_BOUNDARY}"
+    rf"|"
+    rf"\bdownloaded\s+(?:over\s+|about\s+|around\s+)?{_NUM_TOKEN}\s*times?\b"
+    rf"|"
+    rf"(?<![\d./-]){_NUM_TOKEN}\s+downloads?\b"
+    rf")",
+    re.IGNORECASE,
+)
+_QUALIFIED_30D_RE = re.compile(
+    r"(?:(?:近|最近|过去|前|滚动|滑动)\s*(?:30|三十)\s*(?:天|日)|"
+    r"(?:30|三十)\s*(?:天|日)(?:滚动|滑动|内|以来|的)?|"
+    r"(?:last|past|rolling|trailing)\s+30[\s-]*days?|"
+    r"30[\s-]*days?)",
+    re.IGNORECASE,
+)
+_DOWNLOAD_ANAPHORA_RE = re.compile(r"(?:该数据集|该模型|该条目|该仓库|该项目|该基准|其)")
+_COMMA_SEP_RE = re.compile(r"[，,、；;。|\n]")
 
 _FALSE_NEW_RELEASE_RE = re.compile(
     r"(?:(?:本周|本期|近日|刚刚|首次|全新)\s*(?:新)?(?:发布|推出|开源|上线|首发)"
@@ -546,18 +580,78 @@ def _extract_cited_identifiers(insights_text: str, known_orgs: set[str]) -> list
     return found
 
 
-def _split_clauses(text: str) -> list[str]:
-    """Split markdown into sentence/clause-level units for local metric & date checks."""
-    clauses: list[str] = []
+def _iter_line_clauses(text: str) -> list[list[str]]:
+    """Split markdown into lines, each divided into sentence/clause units."""
+    grouped: list[list[str]] = []
     for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
-        for part in re.split(r"[。；]|(?<=[a-z0-9])\.\s+", line):
-            p = part.strip()
-            if p:
-                clauses.append(p)
-    return clauses
+        parts = [
+            part.strip()
+            for part in re.split(r"[。；]|(?<=[a-z0-9])\.\s+", line)
+            if part.strip()
+        ]
+        if parts:
+            grouped.append(parts)
+    return grouped
+
+
+def _split_clauses(text: str) -> list[str]:
+    """Split markdown into sentence/clause-level units for local metric & date checks."""
+    return [clause for line_clauses in _iter_line_clauses(text) for clause in line_clauses]
+
+
+def _find_identifier_mentions(cleaned_clause: str, known_orgs: set[str]) -> list[tuple[int, int, str]]:
+    """Return sorted ``(start, end, ident_lower)`` spans for identifiers in a URL-stripped clause."""
+    spans: list[tuple[int, int, str]] = []
+    backtick_ranges: list[tuple[int, int]] = []
+    for m in _BACKTICK_IDENT_RE.finditer(cleaned_clause):
+        backtick_ranges.append((m.start(), m.end()))
+        ident = m.group(1).rstrip(".,;:!?")
+        if _is_candidate_identifier(ident, known_orgs, backticked=True):
+            spans.append((m.start(), m.end(), ident.lower()))
+
+    for m in _BARE_IDENT_RE.finditer(cleaned_clause):
+        if any(bs <= m.start() and m.end() <= be for bs, be in backtick_ranges):
+            continue
+        ident = m.group(1).rstrip(".,;:!?")
+        if _is_candidate_identifier(ident, known_orgs, backticked=False):
+            spans.append((m.start(), m.end(), ident.lower()))
+
+    spans.sort(key=lambda item: item[0])
+    return spans
+
+
+def _has_local_30d_qualifier(cleaned_clause: str, start: int, end: int) -> bool:
+    """Return True if a download-count span carries an explicit 30-day window qualifier."""
+    match_text = cleaned_clause[start:end]
+    if _QUALIFIED_30D_RE.search(match_text):
+        return True
+
+    prefix_window = cleaned_clause[max(0, start - 28) : start]
+    last_sep = None
+    for sep in _COMMA_SEP_RE.finditer(prefix_window):
+        last_sep = sep
+    if last_sep is not None:
+        prefix_window = prefix_window[last_sep.end() :]
+    if _QUALIFIED_30D_RE.search(prefix_window):
+        return True
+
+    after = cleaned_clause[end:]
+    paren = re.match(r"\s*[（(]([^）)]{1,32})[）)]", after)
+    if paren and _QUALIFIED_30D_RE.search(paren.group(1)):
+        return True
+
+    suffix_window = after[:28]
+    first_sep = _COMMA_SEP_RE.search(suffix_window)
+    if first_sep is not None:
+        suffix_window = suffix_window[: first_sep.start()]
+    return bool(_QUALIFIED_30D_RE.search(suffix_window))
+
+
+def _overlaps_any(start: int, end: int, ranges: list[tuple[int, int]]) -> bool:
+    return any(rs < end and start < re_ for rs, re_ in ranges)
 
 
 def verify_insights_text(insights_text: str, report: dict[str, Any]) -> list[Violation]:
@@ -625,26 +719,81 @@ def verify_insights_text(insights_text: str, report: dict[str, Any]) -> list[Vio
                 )
             )
 
-    # 4. >30-day downloads must not be described as cumulative/total downloads
-    clauses = _split_clauses(text)
-    for clause in clauses:
-        clause_low = clause.lower()
-        if not _CUMULATIVE_DOWNLOAD_RE.search(clause):
-            continue
-        if _NEGATED_CUMULATIVE_RE.search(clause):
-            continue
-        for ident_low, meta in older_than_30d.items():
-            if ident_low in clause_low:
-                violations.append(
-                    Violation(
-                        "OLDER_30D_CUMULATIVE_DOWNLOAD",
-                        (
-                            f"`{meta['id']}` 创建于 {meta['created_at'] or '30天前'}（已超 30 天），"
-                            "HuggingFace downloads 为近 30 天口径，禁止写成「累计下载/总下载」，请改为「近 30 天下载」"
-                        ),
-                        excerpt=clause[:140],
+    # 4. >30-day downloads must not be described as cumulative/total or left unqualified
+    line_clauses = _iter_line_clauses(text)
+    clauses = [clause for group in line_clauses for clause in group]
+    for group in line_clauses:
+        last_single_ident: str | None = None
+        for clause in group:
+            cleaned = _strip_urls(clause)
+            cleaned_low = cleaned.lower()
+            clause_low = clause.lower()
+            mentions = _find_identifier_mentions(cleaned, known_orgs)
+            unique_idents = list(dict.fromkeys(ident_low for _, _, ident_low in mentions))
+
+            cum_ranges = [(m.start(), m.end()) for m in _CUMULATIVE_DOWNLOAD_RE.finditer(cleaned)]
+            neg_cum_ranges = [(m.start(), m.end()) for m in _NEGATED_CUMULATIVE_RE.finditer(cleaned)]
+            active_cum_ranges = [
+                (cs, ce) for cs, ce in cum_ranges if not _overlaps_any(cs, ce, neg_cum_ranges)
+            ]
+
+            if active_cum_ranges:
+                for ident_low, meta in older_than_30d.items():
+                    if ident_low in clause_low:
+                        violations.append(
+                            Violation(
+                                "OLDER_30D_CUMULATIVE_DOWNLOAD",
+                                (
+                                    f"`{meta['id']}` 创建于 {meta['created_at'] or '30天前'}（已超 30 天），"
+                                    "HuggingFace downloads 为近 30 天口径，禁止写成「累计下载/总下载」，请改为「近 30 天下载」"
+                                ),
+                                excerpt=clause[:140],
+                            )
+                        )
+
+            reported_unqualified: set[str] = set()
+            for m in _DOWNLOAD_COUNT_RE.finditer(cleaned):
+                ms, me = m.start(), m.end()
+                if _overlaps_any(ms, me, cum_ranges) or _overlaps_any(ms, me, neg_cum_ranges):
+                    continue
+                if _has_local_30d_qualifier(cleaned, ms, me):
+                    continue
+
+                target_ident: str | None = None
+                preceding = [item for item in mentions if item[1] <= ms]
+                if preceding:
+                    target_ident = preceding[-1][2]
+                else:
+                    following = [item for item in mentions if item[0] >= me]
+                    if following and not _COMMA_SEP_RE.search(cleaned[me : following[0][0]]):
+                        target_ident = following[0][2]
+                    elif (
+                        not mentions
+                        and "|" not in cleaned
+                        and last_single_ident in older_than_30d
+                        and _DOWNLOAD_ANAPHORA_RE.search(cleaned_low[:ms])
+                    ):
+                        target_ident = last_single_ident
+
+                if target_ident and target_ident in older_than_30d and target_ident not in reported_unqualified:
+                    meta = older_than_30d[target_ident]
+                    reported_unqualified.add(target_ident)
+                    violations.append(
+                        Violation(
+                            "OLDER_30D_UNQUALIFIED_DOWNLOAD",
+                            (
+                                f"`{meta['id']}` 创建于 {meta['created_at'] or '30天前'}（已超 30 天），"
+                                "HuggingFace downloads 为近 30 天口径，禁止写成不带限定的「下载 N / 下载量 N」，"
+                                "请明确写为「近 30 天下载 N」"
+                            ),
+                            excerpt=clause[:140],
+                        )
                     )
-                )
+
+            if len(unique_idents) == 1:
+                last_single_ident = unique_idents[0]
+            elif len(unique_idents) > 1 or not _DOWNLOAD_ANAPHORA_RE.search(cleaned_low):
+                last_single_ident = None
 
     # 5. Historical updated items must not be described as newly released this week
     ref_year = (window_end or datetime.utcnow().date()).year
