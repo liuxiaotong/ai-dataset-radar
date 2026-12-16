@@ -74,7 +74,7 @@ class DualOutputFormatter:
             Tuple of (markdown_path, json_path).
         """
         period = data.get("period") or {}
-        if period.get("backfill") and period.get("end"):
+        if period.get("start") and period.get("end"):
             date_str = str(period["end"])[:10]
         else:
             date_str = datetime.now().strftime("%Y-%m-%d")
@@ -114,17 +114,23 @@ class DualOutputFormatter:
         trend_data = data.get("trend_data", {})
         hf_general = data.get("huggingface_general", [])
 
-        # A backfill stores an explicit half-open calendar window. Live scans
-        # still close the window at the current time.
+        # Explicit calendar windows (both historical backfills and anchored live
+        # scans) preserve their exact half-open [start, end) boundaries; only
+        # backfills carry ``backfill: True``.
         period = data.get("period", {})
         days = period.get("days", 7)
-        backfill = bool(period.get("backfill")) and period.get("start") and period.get("end")
-        if backfill:
-            start_time = datetime.fromisoformat(str(period["start"])[:10])
-            end_time = datetime.fromisoformat(str(period["end"])[:10])
+        backfill = bool(period.get("backfill"))
+        has_explicit_window = bool(period.get("start") and period.get("end"))
+        if has_explicit_window:
+            start_time = datetime.fromisoformat(str(period["start"]).replace("Z", "+00:00"))
+            end_time = datetime.fromisoformat(str(period["end"]).replace("Z", "+00:00"))
+            if "days" not in period or period.get("days") is None:
+                days = (end_time.date() - start_time.date()).days
+            generated_at = end_time if backfill else datetime.now()
         else:
             end_time = datetime.now()
             start_time = end_time - timedelta(days=days)
+            generated_at = end_time
 
         # Count GitHub repos and orgs
         github_stats = self._count_github_stats(github_activity)
@@ -153,10 +159,16 @@ class DualOutputFormatter:
         # Convert datasets_by_type to ID references
         datasets_by_type_ids = self._convert_datasets_by_type(datasets_by_type)
 
+        reddit_posts = (data.get("reddit_activity") or {}).get("posts") if isinstance(data.get("reddit_activity"), dict) else []
+        hn_stories = (data.get("hn_activity") or {}).get("stories") if isinstance(data.get("hn_activity"), dict) else []
+        raw_warnings = data.get("data_quality_warnings") or []
+        data_quality_warnings = [str(w) for w in raw_warnings if str(w).strip()]
+
         return {
-            "generated_at": end_time.isoformat(),
+            "generated_at": generated_at.isoformat(),
             "scan_started_at": data.get("scan_started_at"),
             "scan_duration_seconds": data.get("scan_duration_seconds"),
+            "data_quality_warnings": data_quality_warnings,
             "period": {
                 "days": days,
                 "start": start_time.isoformat(),
@@ -175,6 +187,8 @@ class DualOutputFormatter:
                     len(a.get("relevant_tweets", []))
                     for a in x_activity.get("accounts", [])
                 ),
+                "reddit_count": len(reddit_posts or []),
+                "hn_count": len(hn_stories or []),
                 "total_trending_datasets": len(trend_data.get("top_growing_7d", [])),
                 "kaggle_count": len(kaggle_datasets),
                 "modelscope_count": len(modelscope_datasets),

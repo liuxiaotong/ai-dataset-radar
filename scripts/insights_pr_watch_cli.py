@@ -16,6 +16,10 @@ Two modes:
   failure Notifies Kai that a weekly-insights run failed before it could
           open a website PR. Used by .github/workflows/weekly-insights.yml.
 
+  opened  Notifies Kai on the same day a new weekly insights PR is opened so
+          review does not wait for the next stale-PR watch cycle. Used by
+          run_weekly.sh's publish_via_pr() when --no-auto-merge is set.
+
 Sending is delegated to scripts/notify_feishu_card.sh so that all
 tenant_access_token / HTTP concerns stay in one place. A send failure never
 raises here in `dup` mode's caller (run_weekly.sh) beyond a non-fatal exit
@@ -37,6 +41,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 from insights_pr_watch import (  # noqa: E402
     REQUIRED_CONTEXT,
     build_card,
+    build_pr_opened_card,
     build_run_failure_card,
     determine_blockers,
     is_stale,
@@ -131,6 +136,30 @@ def cmd_failure(args: argparse.Namespace) -> int:
     return rc
 
 
+def cmd_opened(args: argparse.Namespace) -> int:
+    summary = {}
+    if args.summary_json:
+        summary_path = Path(args.summary_json)
+        if summary_path.is_file():
+            try:
+                loaded = json.loads(summary_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    summary = loaded
+            except (OSError, json.JSONDecodeError):
+                summary = {}
+    card = build_pr_opened_card(
+        week=args.week,
+        title=args.title,
+        pr_url=args.pr_url,
+        report_date=args.date,
+        summary=summary,
+    )
+    rc = send_card(card, args.sender, dry_run=args.dry_run)
+    if rc != 0 and not args.dry_run:
+        print(f"::warning::weekly-insights opened-PR notification failed (exit={rc})", file=sys.stderr)
+    return rc
+
+
 def cmd_dup(args: argparse.Namespace) -> int:
     if args.pr_url:
         number = pr_number_from_url(args.pr_url)
@@ -174,6 +203,14 @@ def build_parser() -> argparse.ArgumentParser:
     failure.add_argument("--run-id", default="", help="GitHub Actions run id")
     failure.add_argument("--workflow-name", default="Generate Weekly Insights")
     failure.set_defaults(func=cmd_failure)
+
+    opened = sub.add_parser("opened", help="DM Kai when a new weekly insights PR is opened")
+    opened.add_argument("--week", required=True, help="Issue week code, e.g. W42")
+    opened.add_argument("--title", default="", help="Issue title")
+    opened.add_argument("--pr-url", required=True, help="Opened PR URL")
+    opened.add_argument("--date", default="", help="Report date YYYY-MM-DD")
+    opened.add_argument("--summary-json", default="", help="Optional review summary JSON from publish_pr_body.py")
+    opened.set_defaults(func=cmd_opened)
 
     return parser
 

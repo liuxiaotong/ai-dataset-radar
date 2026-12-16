@@ -412,6 +412,108 @@ def test_verifier_passes_clean_report_and_catches_all_target_defects(tmp_path):
     assert "arXiv:2612.99999" in fb_text
 
 
+def _wrap_draft(detail_line: str) -> str:
+    return (
+        "### 1. 关键发现\n\n"
+        "#### 1.1 测试发现 [P0]\n\n"
+        f"- **详情**：{detail_line}\n"
+        "- **商业意义**：客观行业观察。\n\n"
+        "### 3.1 数据需求信号\n\n"
+        "| 数据类型 | 需求信号 | 需求强度 | 与上期变化 |\n"
+        "| --- | --- | --- | --- |\n"
+        "| 测试 | 信号 | 🟠强 | 新增 |\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_detail",
+    [
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载 622。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载622次。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载量 1,420。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载量为 622。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载量：1.2万。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载量达 12.5k。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，有 622 次下载。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，622次下载。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，被下载 622 次。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1`（下载 622，点赞 8）原创建于 2026-10-22。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，downloads: 622。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，622 downloads。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，downloaded 622 times。",
+        "历史条目 nvidia/Nemotron-Hierarchy-v1 原创建于 2026-10-22，下载 622。",
+        "622 次下载的 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22；该数据集下载 622。",
+    ],
+)
+def test_verifier_catches_unqualified_downloads_for_older_than_30d_hf_items(bad_detail: str) -> None:
+    report = _sample_scan_report()
+    violations = insights_verifier.verify_insights_text(_wrap_draft(bad_detail), report)
+    codes = [v.code for v in violations]
+    assert "OLDER_30D_UNQUALIFIED_DOWNLOAD" in codes, (bad_detail, violations)
+
+
+@pytest.mark.parametrize(
+    "ok_detail",
+    [
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，近 30 天下载 622。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，近30天下载量为 1,420。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，最近 30 天下载 622 次。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，过去 30 天有 622 次下载。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，30 天滚动下载 622。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，30天内下载 622。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载量（近 30 天）为 622。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载 622（近 30 天）。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载 622（非累计，近 30 天）。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，622 次下载（近 30 天）。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，622 downloads in the last 30 days。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，30-day downloads: 622。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22；该数据集近 30 天下载 1,420。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，暂不开放直接下载。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载大小 20 GB。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载 100.5 GB。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载 3 个分片。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载 2026-12-08。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载 100 万条样本。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载量增长 20%。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，下载量尚不能直接等同于商业付费规模。",
+        "历史条目 `nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，而 `internlm/Sage-Med-Preview-Eval-Data` 下载 318。",
+        "`internlm/Sage-Med-Preview-Eval-Data` 于 2026-12-10 发布，下载 318。",
+    ],
+)
+def test_verifier_allows_30d_qualified_and_non_count_downloads(ok_detail: str) -> None:
+    report = _sample_scan_report()
+    violations = insights_verifier.verify_insights_text(_wrap_draft(ok_detail), report)
+    assert violations == [], (ok_detail, violations)
+
+
+def test_verifier_catches_unqualified_second_old_item_and_avoids_duplicate_cumulative_code() -> None:
+    report = _sample_scan_report()
+    report["datasets"].append(
+        {
+            "id": "nvidia/Old-Second",
+            "source": "huggingface",
+            "downloads": 200,
+            "created_at": "2026-09-01T00:00:00Z",
+            "last_modified": "2026-12-08T00:00:00Z",
+            "activity_type": "updated",
+            "older_than_30d": True,
+        }
+    )
+    mixed = _wrap_draft(
+        "`nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，近 30 天下载 622，"
+        "另一条目 `nvidia/Old-Second` 原创建于 2026-09-01，下载 200。"
+    )
+    violations = insights_verifier.verify_insights_text(mixed, report)
+    unqual = [v for v in violations if v.code == "OLDER_30D_UNQUALIFIED_DOWNLOAD"]
+    assert len(unqual) == 1
+    assert "nvidia/Old-Second" in unqual[0].message
+
+    cum = _wrap_draft("`nvidia/Nemotron-Hierarchy-v1` 原创建于 2026-10-22，累计下载 622 次。")
+    cum_codes = [v.code for v in insights_verifier.verify_insights_text(cum, report)]
+    assert cum_codes == ["OLDER_30D_CUMULATIVE_DOWNLOAD"]
+
+
 # ── 3. LLM fallback routing & PR policy & run_weekly contract ─────────
 
 

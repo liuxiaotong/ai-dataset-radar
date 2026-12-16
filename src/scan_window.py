@@ -95,13 +95,15 @@ class ScanWindow:
             return False
         return self.start <= parsed < self.end
 
-    def as_period(self) -> dict[str, Any]:
-        return {
+    def as_period(self, *, backfill: bool = True) -> dict[str, Any]:
+        period: dict[str, Any] = {
             "days": self.days,
             "start": self.start.isoformat(),
             "end": self.end.isoformat(),
-            "backfill": True,
         }
+        if backfill:
+            period["backfill"] = True
+        return period
 
 
 def coerce_date(value: Any) -> Optional[date]:

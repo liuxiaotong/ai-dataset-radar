@@ -14,8 +14,8 @@
 #   bash run_weekly.sh --window-start=2026-10-10 --window-end=2026-10-17 --week-offset=0 --no-auto-merge
 #
 # 洞察模型默认 gpt-6.1-sol。INSIGHTS_OPENAI_MODEL / OPENAI_MODEL 若已设置则沿用。
-# --window-start / --window-end 是左闭右开的日历窗口。报告写入 data/reports/<end>/。
-# 不带窗口时，位置参数日期必须是今天；扫描窗口结束于运行时刻。
+# --window-start / --window-end 是左闭右开的日历窗口（显式传入时按历史补扫处理）。报告写入 data/reports/<end>/。
+# 不带窗口时，位置参数日期必须是今天；live 扫描自动从官网 .issues.json 最近一期 date_end 接到今天（不标为 backfill）。
 # ═══════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -27,6 +27,12 @@ fail() { echo -e "${RED}✗ $1${NC}"; exit 1; }
 PUBLISH_CHANGED=false
 LIVE_CHECK_OK=false
 DEPLOY_RUN_ID=""
+IS_BACKFILL=false
+LIVE_WINDOW_START=""
+LIVE_WINDOW_END=""
+LIVE_PREVIOUS_WEEK=""
+SCAN_RETRIED=false
+VERIFY_RETRIED=false
 
 # ── 解析参数 ──
 SKIP_SCAN=false
@@ -58,6 +64,7 @@ if [ -n "$WINDOW_START" ] || [ -n "$WINDOW_END" ]; then
   if [ -z "$WINDOW_START" ] || [ -z "$WINDOW_END" ]; then
     fail "--window-start 和 --window-end 必须同时给出，格式 YYYY-MM-DD"
   fi
+  IS_BACKFILL=true
   DATE="$WINDOW_END"
 fi
 YEAR="$(echo "$DATE" | cut -d- -f1)"
@@ -73,6 +80,9 @@ CLAUDE_BIN="${CLAUDE_BIN:-claude}"
 REPORTS="$RADAR_DIR/data/reports/$DATE"
 TODAY="$(date +%Y-%m-%d)"
 REPORT_JSON="$REPORTS/intel_report_${DATE}.json"
+SCAN_DEGRADE_FILE="$REPORTS/scan_degrade_reasons.txt"
+VERIFY_INITIAL_FEEDBACK="$REPORTS/verify_initial_feedback.txt"
+PR_REVIEW_SUMMARY="$REPORTS/pr_review_summary.json"
 
 # ── 加载 .env ──
 if [ -f "$RADAR_DIR/.env" ]; then
@@ -132,6 +142,16 @@ add_auto_degrade_flag() {
   fi
   AUTO_DEGRADE_ARGS+=("$flag")
   AUTO_DEGRADE_REASONS+=("$flag ← $reason")
+}
+
+persist_degrade_reasons() {
+  : > "$SCAN_DEGRADE_FILE"
+  if [ ${#AUTO_DEGRADE_REASONS[@]} -gt 0 ]; then
+    local reason
+    for reason in "${AUTO_DEGRADE_REASONS[@]}"; do
+      printf '%s\n' "$reason" >> "$SCAN_DEGRADE_FILE"
+    done
+  fi
 }
 
 prepare_scan_health_overrides() {
@@ -347,7 +367,7 @@ publish_via_pr() {
   PUBLISH_CHANGED=true
   git -C "$publish_dir" config user.name "${GIT_AUTHOR_NAME:-github-actions[bot]}"
   git -C "$publish_dir" config user.email "${GIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}"
-  if [ -n "$WINDOW_START" ]; then
+  if [ "$IS_BACKFILL" = true ]; then
     git -C "$publish_dir" commit \
       -m "前沿洞察 ${week}：${title}" \
       -m "Backfilled retroactively for ${WINDOW_START} through ${WINDOW_END}." >/dev/null \
@@ -359,12 +379,41 @@ publish_via_pr() {
   git -C "$publish_dir" push -u origin "$publish_branch" >/dev/null \
     || fail "推送发布分支失败"
 
-  local pr_body gaps_note=""
-  if [ -n "$WINDOW_START" ] && [ -f "$REPORTS/window_gaps.md" ]; then
-    gaps_note="$(cat "$REPORTS/window_gaps.md")"
+  local pr_body="" gaps_note="" eff_start="" eff_end=""
+  if [ "$IS_BACKFILL" = true ]; then
+    eff_start="$WINDOW_START"
+    eff_end="$WINDOW_END"
+  elif [ -n "$LIVE_WINDOW_START" ] && [ -n "$LIVE_WINDOW_END" ]; then
+    eff_start="$LIVE_WINDOW_START"
+    eff_end="$LIVE_WINDOW_END"
   fi
-  if [ -n "$WINDOW_START" ]; then
-    pr_body=$(cat <<EOF
+  rm -f "$PR_REVIEW_SUMMARY"
+  if [ -f "$RADAR_DIR/src/publish_pr_body.py" ]; then
+    pr_body="$(
+      PYTHONPATH="$RADAR_DIR/src${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BRIEF" \
+        "$RADAR_DIR/src/publish_pr_body.py" \
+        --week "$week" \
+        --date "$DATE" \
+        --reports-dir "$REPORTS" \
+        --report-json "$REPORT_JSON" \
+        --is-backfill "$IS_BACKFILL" \
+        --window-start "$eff_start" \
+        --window-end "$eff_end" \
+        --previous-week "$LIVE_PREVIOUS_WEEK" \
+        --degrade-file "$SCAN_DEGRADE_FILE" \
+        --scan-retried "$SCAN_RETRIED" \
+        --skip-scan "$SKIP_SCAN" \
+        --verify-retried "$VERIFY_RETRIED" \
+        --pr-note "$pr_note" \
+        --summary-out "$PR_REVIEW_SUMMARY" 2>/dev/null || true
+    )"
+  fi
+  if [ -z "$pr_body" ]; then
+    if [ "$IS_BACKFILL" = true ] && [ -f "$REPORTS/window_gaps.md" ]; then
+      gaps_note="$(cat "$REPORTS/window_gaps.md")"
+    fi
+    if [ "$IS_BACKFILL" = true ]; then
+      pr_body=$(cat <<EOF
 ## Summary
 - Backfilled retroactively. This PR was not produced by the live Saturday run.
 - Window: ${WINDOW_START} inclusive through ${WINDOW_END} exclusive. Report folder: ${DATE}.
@@ -376,8 +425,8 @@ ${gaps_note:-See docs/historical-window.md.}
 - bash run_weekly.sh --window-start=${WINDOW_START} --window-end=${WINDOW_END} ${week} --skip-scan --no-auto-merge
 EOF
 )
-  else
-    pr_body=$(cat <<EOF
+    else
+      pr_body=$(cat <<EOF
 ## Summary
 - publish Frontier Insights ${week} through ${DATE} in zh/en
 - add source contexts, issue registries, bilingual OG/QR assets, and synced llms*.txt / llms-manifest.json
@@ -386,12 +435,13 @@ EOF
 - bash run_weekly.sh ${DATE} ${week} --skip-deploy
 EOF
 )
-  fi
-  if [ -n "$pr_note" ]; then
-    pr_body="${pr_body}
+    fi
+    if [ -n "$pr_note" ]; then
+      pr_body="${pr_body}
 
 ## Related Open PR
 - ${pr_note}"
+    fi
   fi
 
   local pr_url
@@ -406,6 +456,19 @@ EOF
   echo "  PR: $pr_url"
 
   if [ "$AUTO_MERGE" != true ]; then
+    if [ -f "$RADAR_DIR/scripts/insights_pr_watch_cli.py" ] && [ -f "$RADAR_DIR/scripts/notify_feishu_card.sh" ]; then
+      "$PYTHON_BRIEF" "$RADAR_DIR/scripts/insights_pr_watch_cli.py" \
+        --sender "$RADAR_DIR/scripts/notify_feishu_card.sh" \
+        opened \
+        --week "$week" \
+        --title "$title" \
+        --pr-url "$pr_url" \
+        --date "$DATE" \
+        --summary-json "$PR_REVIEW_SUMMARY" \
+        || warn "PR 已创建，但飞书私聊审稿提醒发送失败，不影响主流程"
+    else
+      warn "缺少 insights_pr_watch_cli.py 或 notify_feishu_card.sh，跳过 PR 开出提醒"
+    fi
     echo "  ✓ PR 已创建，按治理要求等待 review / Merge Controller；跳过自动合并和部署"
     return 0
   fi
@@ -475,16 +538,42 @@ else
     step 1 "Radar 扫描（默认跳过 DataRecipe，优先保证发刊链路）"
   fi
   cd "$RADAR_DIR"
-  if [ -n "$WINDOW_START" ]; then
+  rm -f "$SCAN_DEGRADE_FILE" "$REPORTS/radar_scan.retry.log"
+  SCAN_RETRIED=false
+  if [ "$IS_BACKFILL" = true ]; then
     SCAN_ARGS=(--window-start "$WINDOW_START" --window-end "$WINDOW_END" --json)
   else
-    SCAN_ARGS=(--days 7 --json)
+    ISSUES_FOR_LIVE="$WEBSITE_DIR/insights/.issues.json"
+    LIVE_WINDOW_JSON="$(
+      PYTHONPATH="$RADAR_DIR/src${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BRIEF" \
+        "$RADAR_DIR/src/weekly_window.py" \
+        resolve-live \
+        --issues "$ISSUES_FOR_LIVE" \
+        --today "$DATE" 2>&1
+    )" || fail "解析 live 扫描窗口失败: $LIVE_WINDOW_JSON"
+    LIVE_WINDOW_ANCHORED="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print("true" if json.load(sys.stdin).get("anchored") else "false")')"
+    if [ "$LIVE_WINDOW_ANCHORED" = true ]; then
+      LIVE_WINDOW_START="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin)["start"])')"
+      LIVE_WINDOW_END="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin)["end"])')"
+      LIVE_WINDOW_DAYS="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin)["days"])')"
+      LIVE_PREVIOUS_WEEK="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin).get("previous_week",""))')"
+      LIVE_WINDOW_EXTENDED="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print("true" if json.load(sys.stdin).get("extended") else "false")')"
+      SCAN_ARGS=(--window-start "$LIVE_WINDOW_START" --window-end "$LIVE_WINDOW_END" --live-window --json)
+      echo "  实时扫描窗口: ${LIVE_WINDOW_START} 至 ${LIVE_WINDOW_END}（${LIVE_WINDOW_DAYS} 天，锚定上一期 ${LIVE_PREVIOUS_WEEK:-无周号}）"
+      if [ "$LIVE_WINDOW_EXTENDED" = true ]; then
+        warn "本期实时扫描窗口为 ${LIVE_WINDOW_DAYS} 天（超过常规 7 天），将照实覆盖并在 PR 正文注明"
+      fi
+    else
+      SCAN_ARGS=(--days 7 --json)
+      warn "未从 ${ISSUES_FOR_LIVE} 读取到上一期 date_end，回退为默认 7 天 live 窗口"
+    fi
   fi
   X_ENABLED=false
   X_HAS_BEARER=false
   X_SAMPLE_ACCOUNT="OpenAI"
   X_RSSHUB_URLS=()
   prepare_scan_health_overrides
+  persist_degrade_reasons
   if [ ${#AUTO_DEGRADE_ARGS[@]} -gt 0 ]; then
     SCAN_ARGS+=("${AUTO_DEGRADE_ARGS[@]}")
   fi
@@ -509,6 +598,7 @@ else
       warn "扫描命令异常退出（exit=${SCAN_STATUS}），但核心报告已生成，继续后续步骤"
     else
       warn "首轮扫描失败（exit=${SCAN_STATUS}），尝试自动降级重试"
+      SCAN_RETRIED=true
       add_auto_degrade_flag "--no-x" "降级重试默认关闭高故障源"
       add_auto_degrade_flag "--no-semantic-scholar" "降级重试默认关闭高故障源"
       add_auto_degrade_flag "--no-github" "降级重试默认关闭高故障源"
@@ -516,8 +606,11 @@ else
       add_auto_degrade_flag "--no-gh-trending" "降级重试默认关闭高故障源"
       add_auto_degrade_flag "--no-reddit" "降级重试默认关闭高故障源"
       add_auto_degrade_flag "--no-kaggle" "降级重试默认关闭高故障源"
-      if [ -n "$WINDOW_START" ]; then
+      persist_degrade_reasons
+      if [ "$IS_BACKFILL" = true ]; then
         RETRY_SCAN_ARGS=(--window-start "$WINDOW_START" --window-end "$WINDOW_END" --json)
+      elif [ -n "$LIVE_WINDOW_START" ]; then
+        RETRY_SCAN_ARGS=(--window-start "$LIVE_WINDOW_START" --window-end "$LIVE_WINDOW_END" --live-window --json)
       else
         RETRY_SCAN_ARGS=(--days 7 --json)
       fi
@@ -602,12 +695,17 @@ fi
 # ══════════════════════════════════════════════════════
 step 2.5 "确定性核对洞察正文"
 VERIFY_FEEDBACK="$REPORTS/verify_feedback.txt"
-rm -f "$VERIFY_FEEDBACK"
+VERIFY_RETRIED=false
+rm -f "$VERIFY_FEEDBACK" "$VERIFY_INITIAL_FEEDBACK" "$REPORTS/insights_analysis.retry.log"
 if ! "$VENV/python" "$RADAR_DIR/verify_insights.py" \
   --date "$DATE" \
   --radar-dir "$RADAR_DIR" \
   --feedback-out "$VERIFY_FEEDBACK"; then
   warn "洞察正文确定性核对未通过，带上报错反馈重试生成一次..."
+  VERIFY_RETRIED=true
+  if [ -f "$VERIFY_FEEDBACK" ]; then
+    cp "$VERIFY_FEEDBACK" "$VERIFY_INITIAL_FEEDBACK"
+  fi
   PROMPT_FILE="$REPORTS/intel_report_${DATE}_insights_prompt.md"
   [ -f "$PROMPT_FILE" ] || fail "核对失败且缺少 insights_prompt.md，无法重试"
 
@@ -667,7 +765,7 @@ else:
       || printf '{"week":"W%s","earlier_open_prs":[]}' "$((ISSUES_MAX_WEEK + 1 + WEEK_OFFSET))"
   )"
   WEEK="$(printf '%s' "$WEEK_INFO_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin)["week"])')"
-  EARLIER_OPEN_NOTE="$(printf '%s' "$WEEK_INFO_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; prs=json.load(sys.stdin).get("earlier_open_prs") or []; print(", ".join(f"{p[\"week\"]}({p[\"url\"]})" for p in prs))')"
+  EARLIER_OPEN_NOTE="$(printf '%s' "$WEEK_INFO_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; prs=json.load(sys.stdin).get("earlier_open_prs") or []; print(", ".join("{}({})".format(p["week"], p["url"]) for p in prs))')"
   echo "  周号: ${WEEK}（自动计算，main 基线 W${ISSUES_MAX_WEEK}）"
   if [ -n "$EARLIER_OPEN_NOTE" ]; then
     warn "检测到前序周刊 PR 仍未合并，已顺延本周周号避免漏发: ${EARLIER_OPEN_NOTE}"
@@ -723,10 +821,11 @@ echo -e "${GREEN}✓ 页面生成完成${NC}"
 step 4.5 "翻译英文版"
 
 cd "$WEBSITE_DIR"
-"$PYTHON_BRIEF" scripts/translate.py --file "${YEAR}-${WEEK}.json" 2>&1 || {
+rm -f "$REPORTS/translate_en.log"
+"$PYTHON_BRIEF" scripts/translate.py --file "${YEAR}-${WEEK}.json" 2>&1 | tee "$REPORTS/translate_en.log" || {
   fail "英文 context 翻译失败，已停止创建不完整 PR"
 }
-"$PYTHON_BRIEF" scripts/translate.py --file .issues.json 2>&1 || {
+"$PYTHON_BRIEF" scripts/translate.py --file .issues.json 2>&1 | tee -a "$REPORTS/translate_en.log" || {
   fail "英文 issues 翻译失败，已停止创建不完整 PR"
 }
 
@@ -804,7 +903,7 @@ else
   publish_via_pr "$YEAR" "$WEEK" "$TITLE"
 
   if [ "$AUTO_MERGE" != true ]; then
-    warn "PR 已创建，等待官网 review / Merge Controller；本次不做线上校验或飞书通知"
+    warn "PR 已创建，等待官网 review / Merge Controller；本次不做线上校验或飞书群发布通知（私聊待审提醒已在 PR 创建后尝试发送）"
   elif [ "$PUBLISH_CHANGED" = true ]; then
     STATUS="$(wait_for_http_200 "https://knowlyr.com/insights/${YEAR}-${WEEK}.html" 12 5 || true)"
     if [ "$STATUS" = "200" ]; then

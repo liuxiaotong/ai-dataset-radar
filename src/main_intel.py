@@ -913,7 +913,7 @@ def format_insights_prompt(
 注意：
 1. 上方数据中，HuggingFace 数据集和模型名称后已明确区分「发布/创建日期」与「本期更新日期」，论文标题后的括号内日期为发表时间。
 2. 标注「历史条目更新」或创建日期早于本期统计窗口的条目，仅因仓库元数据或文件更新进入扫描，不得当作本期新发布写进标题或 P0 头条；如需提及，须明确区分原发布日期与本期更新内容。
-3. 标注「创建超30天｜HF为近30天口径，禁止写成累计下载」的条目，其下载数仅为近 30 天下载量，严禁写成「累计下载」「总下载」；标注「疑似镜像/无正文说明」的条目不得直接写成一手首发。
+3. 标注「创建超30天｜HF为近30天口径，禁止写成累计下载」的条目，其下载数仅为近 30 天下载量，严禁写成「累计下载」「总下载」，也不要写成不带限定的「下载 N」，请统一写明「近 30 天下载 N」；标注「疑似镜像/无正文说明」的条目不得直接写成一手首发。
 4. 引用数据集、仓库、论文时必须使用上方材料中真实出现的标识（`org/name` 与 `arXiv:YYMM.NNNNN`），严禁编造或改写标识，引用论文须附带 `arXiv:ID` 并严格依据完整摘要与作者机构表述结论。
 5. 严禁内部 BD/销售/管理层备忘录口吻（如“仍需客户访谈验证”“尚未形成采购需求”“不宜大规模招募专家”“先从某窄任务试点”），也不要自述采集或扫描过程（如“扫描材料中的”“所给数据卡摘要不足以确认”“窗口外扫描下载量”）。
 
@@ -1750,7 +1750,7 @@ def _update_watermarks(watermarks, all_data: dict) -> None:
 
 
 def _window_from_args(args):
-    """Return a historical ScanWindow, or None for a live scan."""
+    """Return a ScanWindow, or None for an unanchored rolling-days live scan."""
     start = getattr(args, "window_start", None)
     end = getattr(args, "window_end", None)
     if not start and not end:
@@ -1761,6 +1761,16 @@ def _window_from_args(args):
         return ScanWindow.parse(start, end)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+
+
+def _resolve_scan_window(args):
+    """Return ``(window, is_backfill)``; ``--live-window`` keeps live semantics."""
+    window = _window_from_args(args)
+    live_window = bool(getattr(args, "live_window", False))
+    if live_window and window is None:
+        raise SystemExit("--live-window requires --window-start and --window-end")
+    is_backfill = window is not None and not live_window
+    return window, is_backfill
 
 
 async def async_main(args):
@@ -1902,7 +1912,7 @@ async def async_main(args):
 
         output_dir = Path(config.get("report", {}).get("output_dir", "data"))
         watermarks = WatermarkStore(output_dir / "watermarks.json")
-        window = _window_from_args(args)
+        window, is_backfill = _resolve_scan_window(args)
         full_scan = getattr(args, "full_scan", False) or window is not None
         incremental = (
             not full_scan
@@ -1916,9 +1926,17 @@ async def async_main(args):
                 return args.days
             return _effective_days(watermarks, source, args.days)
 
-        if window is not None:
+        if is_backfill:
             logger.info(
                 "历史窗口 %s .. %s（补扫 %d 天，查询回看 %d 天，不更新水位线）",
+                window.start.isoformat(),
+                window.end.isoformat(),
+                window.days,
+                window.lookback_days(),
+            )
+        elif window is not None:
+            logger.info(
+                "实时锚定窗口 %s .. %s（覆盖 %d 天，查询回看 %d 天，不更新水位线）",
                 window.start.isoformat(),
                 window.end.isoformat(),
                 window.days,
@@ -2235,7 +2253,7 @@ async def async_main(args):
             gh_trending = restricted["gh_trending"]
             producthunt = restricted["producthunt"]
             papers = restricted["papers"]
-            logger.info("  ✓ 已按历史窗口过滤条目")
+            logger.info("  ✓ %s", "已按历史窗口过滤条目" if is_backfill else "已按实时窗口过滤条目")
 
         # 4. Collect all datasets for classification
         all_datasets = []
@@ -2340,10 +2358,11 @@ async def async_main(args):
             logger.warning("=" * 60)
 
         # 8. Trend analysis (before report so trends appear in output).
-        # A past window must not record those rows as today's growth.
+        # A past backfill must not record those rows as today's growth, while
+        # an anchored live scan still records current stats into radar.db.
         trend_data = {}
         try:
-            if window is not None:
+            if is_backfill:
                 logger.info("历史窗口跳过趋势库写入")
             else:
                 db_path = output_dir / "radar.db"
@@ -2408,7 +2427,7 @@ async def async_main(args):
             "scan_mode": "incremental" if incremental else "full",
             "scan_started_at": _scan_started_at.isoformat(),
             "scan_duration_seconds": round(_scan_elapsed, 1),
-            "period": window.as_period() if window is not None else {
+            "period": window.as_period(backfill=is_backfill) if window is not None else {
                 "days": args.days,
                 "start": None,
                 "end": datetime.now().isoformat(),
@@ -2440,7 +2459,7 @@ async def async_main(args):
         date_str = window.end.isoformat() if window is not None else datetime.now().strftime("%Y-%m-%d")
         reports_dir = output_dir / "reports" / date_str
         reports_dir.mkdir(parents=True, exist_ok=True)
-        if window is not None:
+        if is_backfill:
             gaps_path = reports_dir / "window_gaps.md"
             gaps_path.write_text(render_window_gaps(window), encoding="utf-8")
             logger.info("窗口缺口说明: %s", gaps_path)
@@ -2546,7 +2565,7 @@ async def async_main(args):
                 producthunt=producthunt,
                 period=all_data.get("period"),
             )
-            if window is not None:
+            if is_backfill:
                 insights_content = (
                     f"扫描窗口（左闭右开）：{window.start.isoformat()} 至 {window.end.isoformat()}。"
                     "这是一次按历史窗口补扫的数据，不是运行当天的实时周刊。\n\n"
@@ -2668,6 +2687,11 @@ def main():
         "--window-end",
         default=None,
         help="Exclusive calendar end YYYY-MM-DD; reports are written to data/reports/<end>/",
+    )
+    parser.add_argument(
+        "--live-window",
+        action="store_true",
+        help="Treat --window-start/--window-end as an anchored live scan (not backfill)",
     )
     parser.add_argument(
         "--output",

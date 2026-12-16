@@ -8,6 +8,7 @@ Covers the two judgement questions the Feishu card is built from:
 All fixtures are fake PR JSON shaped like `gh pr view --json ...` output;
 no network access.
 """
+import json
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ import pytest
 
 from insights_pr_watch import (
     build_card,
+    build_pr_opened_card,
     build_run_failure_card,
     determine_blockers,
     format_created_beijing,
@@ -314,3 +316,79 @@ def test_failure_cli_dry_run_prints_card_and_does_not_send():
     assert "未发送" in proc.stdout
     assert "Authorization" not in proc.stdout
     assert "kly-proxy" not in proc.stdout
+
+
+def test_build_card_omits_obsolete_blocks_next_pr_sentence():
+    pr = make_pr()
+    card = build_card([pr], {pr["number"]: determine_blockers(pr)}, now=NOW)
+    div = next(e for e in card["elements"] if e["tag"] == "div")
+    content = div["text"]["content"]
+    assert "上一期不合" not in content
+    assert "不会生成新 PR" not in content
+    assert "尚未发布" in content
+
+
+def test_build_pr_opened_card_and_cli_dry_run(tmp_path):
+    summary_ok = {
+        "window": {"label": "2026-12-12 至 2026-12-19（7 天，实时）"},
+        "source_status": "正常（无自动降级）",
+        "counts_brief": "数据集 109 / 论文 27 / 博客 303 / 仓库 197",
+        "verify": {"short_status": "首次通过"},
+        "warnings": [],
+        "llm_writing": "Codex route (https://sentinel.knowlyr.com/v1) / gpt-6.1-sol",
+        "changes": {"summary": "对比上期 2026-12-12；Download Movers 5 条"},
+        "needs_attention": False,
+    }
+    card_ok = build_pr_opened_card(
+        week="W42",
+        title="测试标题",
+        pr_url="https://github.com/liuxiaotong/knowlyr-website/pull/240",
+        report_date="2026-12-19",
+        summary=summary_ok,
+    )
+    assert card_ok["header"]["template"] == "blue"
+    assert "W42" in card_ok["header"]["title"]["content"]
+    content = card_ok["elements"][0]["text"]["content"]
+    assert "`" not in content
+    assert "\n- " not in content
+    assert "· 窗口：" in content
+    assert "未自动合并" in content
+    assert card_ok["elements"][1]["actions"][0]["url"].endswith("/pull/240")
+
+    summary_warn = dict(summary_ok, needs_attention=True, warnings=["X/Twitter: 0 active accounts"])
+    card_warn = build_pr_opened_card(
+        week="W42",
+        title="含告警",
+        pr_url="https://github.com/liuxiaotong/knowlyr-website/pull/241",
+        summary=summary_warn,
+    )
+    assert card_warn["header"]["template"] == "orange"
+
+    summary_file = tmp_path / "summary.json"
+    summary_file.write_text(json.dumps(summary_ok, ensure_ascii=False), encoding="utf-8")
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "scripts/insights_pr_watch_cli.py",
+            "--dry-run",
+            "opened",
+            "--week",
+            "W42",
+            "--title",
+            "测试标题",
+            "--pr-url",
+            "https://github.com/liuxiaotong/knowlyr-website/pull/240",
+            "--date",
+            "2026-12-19",
+            "--summary-json",
+            str(summary_file),
+        ],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "情报周刊 W42 PR 已开出" in proc.stdout
+    assert "未发送" in proc.stdout

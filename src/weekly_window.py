@@ -10,9 +10,14 @@ previous window's end is allowed.
 
 from __future__ import annotations
 
+import argparse
+import json
+import re
+import sys
 from dataclasses import dataclass
-from datetime import date, datetime
-from typing import Any, Iterable, Mapping
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
 
 
 @dataclass(frozen=True)
@@ -121,3 +126,135 @@ def validate_no_overlap(candidate: WeeklyWindow, issues: Iterable[Mapping[str, A
     """
 
     return find_overlaps(candidate, issues)
+
+
+_WEEK_NUM_RE = re.compile(r"^W(\d+)$", re.IGNORECASE)
+
+
+def _issue_week_num(issue: Mapping[str, Any]) -> int:
+    m = _WEEK_NUM_RE.match(str(issue.get("week") or "").strip())
+    return int(m.group(1)) if m else -1
+
+
+@dataclass(frozen=True)
+class LiveWindowResolution:
+    """Resolved live scan window anchored to the latest published issue's ``date_end``."""
+
+    start: date
+    end: date
+    anchored: bool
+    previous_week: str = ""
+    default_days: int = 7
+
+    @property
+    def days(self) -> int:
+        return (self.end - self.start).days
+
+    @property
+    def extended(self) -> bool:
+        return self.days > self.default_days
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "days": self.days,
+            "anchored": self.anchored,
+            "previous_week": self.previous_week,
+            "extended": self.extended,
+        }
+
+
+def resolve_live_window(
+    issues: Iterable[Mapping[str, Any]],
+    today: date | str,
+    *,
+    default_days: int = 7,
+) -> LiveWindowResolution:
+    """Anchor a live half-open scan window ``[latest_date_end, today)``.
+
+    Falls back to ``[today - default_days, today)`` (with ``anchored=False``) when
+    no published issue records a valid ``date_end``. Raises ``ValueError`` when the
+    latest published ``date_end`` is on or after ``today`` so a duplicate/empty live
+    run stops before scanning.
+    """
+    if default_days <= 0:
+        raise ValueError(f"default_days must be positive, got {default_days}")
+    today_date = parse_calendar_date(today)
+
+    latest_end: date | None = None
+    latest_week_num = -1
+    latest_week = ""
+    for issue in issues or []:
+        if not isinstance(issue, Mapping):
+            continue
+        raw_end = issue.get("date_end", issue.get("end"))
+        if raw_end in (None, ""):
+            continue
+        try:
+            end_d = parse_calendar_date(raw_end)
+        except (TypeError, ValueError):
+            continue
+        week_num = _issue_week_num(issue)
+        if latest_end is None or end_d > latest_end or (end_d == latest_end and week_num > latest_week_num):
+            latest_end = end_d
+            latest_week_num = week_num
+            latest_week = str(issue.get("week") or "").strip()
+
+    if latest_end is None:
+        return LiveWindowResolution(
+            start=today_date - timedelta(days=default_days),
+            end=today_date,
+            anchored=False,
+            previous_week="",
+            default_days=default_days,
+        )
+
+    if latest_end >= today_date:
+        label = f"（{latest_week}）" if latest_week else ""
+        raise ValueError(
+            f"最近一期已发布{label}的 date_end 为 {latest_end.isoformat()}，"
+            f"不早于今天 {today_date.isoformat()}，无新增可扫描窗口"
+            "（如需历史补扫请显式传入 --window-start / --window-end）"
+        )
+
+    return LiveWindowResolution(
+        start=latest_end,
+        end=today_date,
+        anchored=True,
+        previous_week=latest_week,
+        default_days=default_days,
+    )
+
+
+def _cli(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Weekly insights date-window helper")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_live = sub.add_parser("resolve-live", help="Resolve live window anchored to .issues.json")
+    p_live.add_argument("--issues", required=True, help="Path to website insights/.issues.json")
+    p_live.add_argument("--today", required=True, help="Run date YYYY-MM-DD (exclusive window end)")
+    p_live.add_argument("--default-days", type=int, default=7)
+
+    args = parser.parse_args(argv)
+    if args.cmd == "resolve-live":
+        issues_path = Path(args.issues)
+        issues: Any = []
+        if issues_path.is_file():
+            issues = json.loads(issues_path.read_text(encoding="utf-8"))
+        try:
+            resolved = resolve_live_window(
+                issues if isinstance(issues, list) else [],
+                args.today,
+                default_days=args.default_days,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps(resolved.as_dict(), ensure_ascii=False))
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli())

@@ -1,0 +1,331 @@
+"""Persist and restore live weekly scan state across GitHub Actions runs.
+
+Only ``radar.db`` and the most recent ``reports/<YYYY-MM-DD>/intel_report_<YYYY-MM-DD>.json``
+file(s) are staged and restored so ``change_tracker.find_previous_report`` and
+``TrendAnalyzer`` can compare against the prior live issue.
+
+``watermarks.json`` is intentionally never staged or restored: restoring it would
+turn subsequent live scans into incremental scans and drift the scan window away
+from the fixed/anchored window expected by the overlap gate.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+STATE_ARTIFACT_NAME = "weekly-insights-state"
+DEFAULT_WORKFLOW_PATH = ".github/workflows/weekly-insights.yml"
+DEFAULT_KEEP_REPORTS = 2
+SQLITE_MAGIC = b"SQLite format 3\x00"
+_DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+EXCLUDED_FILENAMES = frozenset({"watermarks.json"})
+
+
+def _is_valid_sqlite(path: Path) -> bool:
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        with path.open("rb") as fh:
+            return fh.read(len(SQLITE_MAGIC)) == SQLITE_MAGIC
+    except OSError:
+        return False
+
+
+def _is_valid_report_json(path: Path, expected_date: str) -> bool:
+    if path.name != f"intel_report_{expected_date}.json":
+        return False
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        return path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _find_report_jsons(reports_dir: Path, *, max_count: int | None = None) -> list[tuple[str, Path]]:
+    """Return ``(date_str, report_json_path)`` pairs sorted newest-first."""
+    if not reports_dir.is_dir() or reports_dir.is_symlink():
+        return []
+    found: list[tuple[str, Path]] = []
+    date_dirs = sorted(
+        (
+            entry
+            for entry in reports_dir.iterdir()
+            if entry.is_dir() and not entry.is_symlink() and _DATE_DIR_RE.fullmatch(entry.name)
+        ),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    for date_dir in date_dirs:
+        candidate = date_dir / f"intel_report_{date_dir.name}.json"
+        if _is_valid_report_json(candidate, date_dir.name):
+            found.append((date_dir.name, candidate))
+            if max_count is not None and len(found) >= max_count:
+                break
+    return found
+
+
+def stage_state(
+    data_dir: Path,
+    dest_dir: Path,
+    *,
+    keep_reports: int = DEFAULT_KEEP_REPORTS,
+) -> dict[str, Any]:
+    """Copy minimal live scan state from ``data_dir`` into ``dest_dir`` for artifact upload.
+
+    Keeps ``radar.db`` (if valid SQLite) and up to ``keep_reports`` newest
+    ``reports/<date>/intel_report_<date>.json`` files (keeping 2 preserves the
+    previous week if the current day's live run is repeated). Never copies
+    ``watermarks.json``.
+    """
+    data_dir = Path(data_dir)
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    staged: list[str] = []
+    skipped: list[str] = []
+
+    db_src = data_dir / "radar.db"
+    if db_src.exists():
+        if _is_valid_sqlite(db_src):
+            shutil.copy2(db_src, dest_dir / "radar.db")
+            staged.append("radar.db")
+        else:
+            skipped.append("radar.db (invalid sqlite or symlink)")
+
+    for date_str, report_src in _find_report_jsons(data_dir / "reports", max_count=max(1, keep_reports)):
+        rel = Path("reports") / date_str / report_src.name
+        report_dest = dest_dir / rel
+        report_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(report_src, report_dest)
+        staged.append(rel.as_posix())
+
+    return {"staged": staged, "skipped": skipped}
+
+
+def _resolve_artifact_root(source_dir: Path) -> Path:
+    """Handle both direct extraction and nested ``<artifact-name>/`` extraction."""
+    if (source_dir / "radar.db").exists() or (source_dir / "reports").is_dir():
+        return source_dir
+    nested = source_dir / STATE_ARTIFACT_NAME
+    if nested.is_dir() and not nested.is_symlink():
+        return nested
+    return source_dir
+
+
+def restore_state(
+    source_dir: Path,
+    data_dir: Path,
+    *,
+    remove_existing_watermarks: bool = False,
+) -> dict[str, Any]:
+    """Restore allowlisted live scan state from an extracted artifact into ``data_dir``.
+
+    Missing or empty ``source_dir`` is treated as a no-op so the first run continues
+    cleanly. ``watermarks.json`` is never copied even if present in ``source_dir``.
+    """
+    source_dir = Path(source_dir)
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    restored: list[str] = []
+    skipped: list[str] = []
+
+    if remove_existing_watermarks:
+        for name in EXCLUDED_FILENAMES:
+            existing = data_dir / name
+            if existing.exists() or existing.is_symlink():
+                existing.unlink()
+                skipped.append(f"{name} (removed existing)")
+
+    if not source_dir.is_dir():
+        return {"restored": restored, "skipped": skipped}
+
+    root = _resolve_artifact_root(source_dir)
+    root_resolved = root.resolve()
+
+    for name in sorted(EXCLUDED_FILENAMES):
+        if (root / name).exists() or (root / name).is_symlink():
+            skipped.append(f"{name} (excluded)")
+
+    db_src = root / "radar.db"
+    if db_src.exists() or db_src.is_symlink():
+        if _is_valid_sqlite(db_src) and db_src.resolve().parent == root_resolved:
+            shutil.copy2(db_src, data_dir / "radar.db")
+            restored.append("radar.db")
+        else:
+            skipped.append("radar.db (invalid sqlite or unsafe path)")
+
+    for date_str, report_src in _find_report_jsons(root / "reports"):
+        try:
+            report_src.resolve().relative_to(root_resolved)
+        except ValueError:
+            skipped.append(f"reports/{date_str}/{report_src.name} (unsafe path)")
+            continue
+        rel = Path("reports") / date_str / report_src.name
+        report_dest = data_dir / rel
+        report_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(report_src, report_dest)
+        restored.append(rel.as_posix())
+
+    return {"restored": restored, "skipped": skipped}
+
+
+def select_latest_state_run_id(
+    artifacts: Sequence[Mapping[str, Any]],
+    *,
+    fetch_run: Callable[[int], Mapping[str, Any] | None],
+    artifact_name: str = STATE_ARTIFACT_NAME,
+    branch: str = "main",
+    workflow_path: str = DEFAULT_WORKFLOW_PATH,
+    exclude_run_id: int | None = None,
+) -> int | None:
+    """Pick the newest non-expired state artifact produced by a successful workflow run."""
+    candidates = [
+        art
+        for art in artifacts or []
+        if isinstance(art, Mapping)
+        and art.get("name") == artifact_name
+        and not art.get("expired", False)
+    ]
+    candidates.sort(
+        key=lambda art: (str(art.get("created_at") or ""), int(art.get("id") or 0)),
+        reverse=True,
+    )
+
+    run_cache: dict[int, Mapping[str, Any] | None] = {}
+    for art in candidates:
+        wf_run = art.get("workflow_run")
+        if not isinstance(wf_run, Mapping):
+            continue
+        raw_run_id = wf_run.get("id")
+        try:
+            run_id = int(raw_run_id)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        if exclude_run_id is not None and run_id == exclude_run_id:
+            continue
+        art_branch = wf_run.get("head_branch")
+        if branch and art_branch and str(art_branch) != branch:
+            continue
+
+        if run_id not in run_cache:
+            run_cache[run_id] = fetch_run(run_id)
+        run = run_cache[run_id]
+        if not isinstance(run, Mapping):
+            continue
+        if str(run.get("status") or "").lower() != "completed":
+            continue
+        if str(run.get("conclusion") or "").lower() != "success":
+            continue
+        if branch and str(run.get("head_branch") or "") != branch:
+            continue
+        if workflow_path and str(run.get("path") or "") != workflow_path:
+            continue
+        return run_id
+
+    return None
+
+
+def _gh_api_json(endpoint: str) -> Any:
+    proc = subprocess.run(
+        ["gh", "api", endpoint],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def find_latest_state_run_id(
+    repo: str,
+    *,
+    artifact_name: str = STATE_ARTIFACT_NAME,
+    branch: str = "main",
+    workflow_path: str = DEFAULT_WORKFLOW_PATH,
+    exclude_run_id: int | None = None,
+    api_get: Callable[[str], Any] = _gh_api_json,
+) -> int | None:
+    """Query GitHub Actions API for the latest successful live run carrying the state artifact."""
+    payload = api_get(f"repos/{repo}/actions/artifacts?name={artifact_name}&per_page=100")
+    artifacts = payload.get("artifacts") if isinstance(payload, Mapping) else []
+
+    def _fetch_run(run_id: int) -> Mapping[str, Any] | None:
+        try:
+            run = api_get(f"repos/{repo}/actions/runs/{run_id}")
+        except (subprocess.CalledProcessError, OSError, json.JSONDecodeError):
+            return None
+        return run if isinstance(run, Mapping) else None
+
+    return select_latest_state_run_id(
+        artifacts if isinstance(artifacts, Sequence) else [],
+        fetch_run=_fetch_run,
+        artifact_name=artifact_name,
+        branch=branch,
+        workflow_path=workflow_path,
+        exclude_run_id=exclude_run_id,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_find = sub.add_parser("find-run", help="Print the latest successful live run_id with a state artifact")
+    p_find.add_argument("--repo", required=True)
+    p_find.add_argument("--artifact-name", default=STATE_ARTIFACT_NAME)
+    p_find.add_argument("--branch", default="main")
+    p_find.add_argument("--workflow-path", default=DEFAULT_WORKFLOW_PATH)
+    p_find.add_argument("--exclude-run-id", type=int, default=None)
+
+    p_stage = sub.add_parser("stage", help="Stage live state files into a directory for upload")
+    p_stage.add_argument("--data-dir", required=True)
+    p_stage.add_argument("--dest", required=True)
+    p_stage.add_argument("--keep-reports", type=int, default=DEFAULT_KEEP_REPORTS)
+
+    p_restore = sub.add_parser("restore", help="Restore allowlisted state files into data/")
+    p_restore.add_argument("--source", required=True)
+    p_restore.add_argument("--data-dir", required=True)
+    p_restore.add_argument("--remove-existing-watermarks", action="store_true")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "find-run":
+        run_id = find_latest_state_run_id(
+            args.repo,
+            artifact_name=args.artifact_name,
+            branch=args.branch,
+            workflow_path=args.workflow_path,
+            exclude_run_id=args.exclude_run_id,
+        )
+        if run_id is not None:
+            print(run_id)
+        return 0
+
+    if args.cmd == "stage":
+        result = stage_state(Path(args.data_dir), Path(args.dest), keep_reports=args.keep_reports)
+        print(f"Staged live state: {', '.join(result['staged']) or 'none'}")
+        if result["skipped"]:
+            print(f"Skipped: {', '.join(result['skipped'])}", file=sys.stderr)
+        return 0
+
+    result = restore_state(
+        Path(args.source),
+        Path(args.data_dir),
+        remove_existing_watermarks=args.remove_existing_watermarks,
+    )
+    print(f"Restored live state: {', '.join(result['restored']) or 'none'}")
+    if result["skipped"]:
+        print(f"Skipped: {', '.join(result['skipped'])}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
