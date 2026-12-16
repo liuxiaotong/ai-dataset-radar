@@ -1675,9 +1675,9 @@ incremental:
 
 alerting:
   enabled: true
-  channels:
-    - webhook
-    - email
+  # 告警结果写入 data/reports/<date>/alerts.json 并展示在发刊 PR 正文中；
+  # 默认关闭未配置的 webhook/email 通道，避免向失效地址或未展开的 ${...} 发送。
+  channels: []
   dedup_hours: 24
   rules:
     zero_data: true
@@ -1686,3 +1686,16 @@ alerting:
     trend_rapid_growth: 2.0           # 7 日增长 >200%
     change_new_org: true              # 新组织首次出现
     change_dataset_removed: true      # 已追踪数据集被删除
+
+# =============================================================================
+# 发刊审稿配置 | Weekly Publish Review
+# =============================================================================
+
+publish_review:
+  # 已知长期降级或常年返回 0 条的数据源；在 PR 正文单列为「已知长期降级」，
+  # 不计入「需关注」亮灯（与较上期对比时也不因它们触发骤降提醒）。
+  known_degraded_sources:
+    - gh_trending
+    - semantic_scholar
+    - x
+    - reddit

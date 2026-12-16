@@ -752,3 +752,79 @@ def test_run_weekly_sh_commits_all_required_assets_and_never_mutates_existing_pr
     assert "--force" not in script.replace("worktree remove --force", "")
     assert "gh pr close" not in script
     assert "gh pr edit" not in script
+
+
+def test_recent_issues_duplicate_warnings_are_non_blocking(tmp_path):
+    website_dir = tmp_path / "website"
+    (website_dir / "insights" / ".contexts").mkdir(parents=True)
+    issues = [
+        {"week": "W41", "year": "2026", "date_start": "2026-12-05", "date_end": "2026-12-12", "title": "W41"},
+        {"week": "W40", "year": "2026", "date_start": "2026-11-28", "date_end": "2026-12-05", "title": "W40"},
+        {"week": "W39", "year": "2026", "date_start": "2026-11-21", "date_end": "2026-11-28", "title": "W39"},
+        {"week": "W38", "year": "2026", "date_start": "2026-11-14", "date_end": "2026-11-21", "title": "W38"},
+    ]
+    (website_dir / "insights" / ".issues.json").write_text(json.dumps(issues), encoding="utf-8")
+    (website_dir / "insights" / ".contexts" / "2026-W41.json").write_text(
+        json.dumps({"findings": [{"priority": "P0", "title": "T", "detail": "`allenai/dr-tulu2-web` 与 arXiv:2612.01234"}]}),
+        encoding="utf-8",
+    )
+    (website_dir / "insights" / ".contexts" / "2026-W38.json").write_text(
+        json.dumps({"findings": [{"priority": "P0", "title": "Old", "detail": "`nvidia/too-old`"}]}),
+        encoding="utf-8",
+    )
+
+    recent = insights_verifier.load_recent_issues(website_dir, limit=3, before_date="2026-12-19")
+    assert [r["week"] for r in recent] == ["W41", "W40", "W39"]
+    prompt_md = insights_verifier.format_recent_issues_prompt(recent)
+    assert "allenai/dr-tulu2-web" in prompt_md
+    assert "arXiv:2612.01234" in prompt_md
+    assert "延续自" in prompt_md
+
+    report = {
+        "period": {"start": "2026-12-12", "end": "2026-12-19", "days": 7},
+        "datasets": [
+            {"id": "allenai/dr-tulu2-web", "created_at": "2026-12-14", "downloads": 100},
+            {"id": "nvidia/fresh-ds", "created_at": "2026-12-15", "downloads": 50},
+            {"id": "nvidia/too-old", "created_at": "2026-12-15", "downloads": 10},
+        ],
+        "papers": [],
+    }
+    draft = (
+        "### 1. 关键发现\n\n"
+        "#### 1.1 示例 [P0]\n\n"
+        "- **详情**：`allenai/dr-tulu2-web` 发布新版本，`nvidia/fresh-ds` 与 `nvidia/too-old` 同步出现。\n"
+        "- **商业意义**：体现人类判断价值。\n\n"
+        "### 3.1 数据需求信号\n\n"
+        "| 数据类型 | 需求信号 | 需求强度 | 与上期变化 |\n"
+        "| --- | --- | --- | --- |\n"
+        "| 检索 | 示例 | 🟠强 | ↑ |\n"
+    )
+    warnings = insights_verifier.find_duplicate_identifier_warnings(draft, recent, report=report)
+    assert len(warnings) == 1
+    assert warnings[0].code == "DUPLICATE_RECENT_IDENTIFIER"
+    assert warnings[0].excerpt == "allenai/dr-tulu2-web"
+    assert "W41" in warnings[0].message
+
+    insights_file = tmp_path / "insights.md"
+    report_file = tmp_path / "report.json"
+    warnings_out = tmp_path / "warnings.txt"
+    insights_file.write_text(draft, encoding="utf-8")
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+    rc = verify_insights.main(
+        [
+            "--insights",
+            str(insights_file),
+            "--report-json",
+            str(report_file),
+            "--website-dir",
+            str(website_dir),
+            "--warnings-out",
+            str(warnings_out),
+        ]
+    )
+    assert rc == 0
+    assert "allenai/dr-tulu2-web" in warnings_out.read_text(encoding="utf-8")
+
+    pipeline_md = (ROOT / "pipeline-CLAUDE.md").read_text(encoding="utf-8")
+    assert "重复条目只有在有新版本或新数据时才进重点" in pipeline_md
+    assert "延续自哪一期" in pipeline_md

@@ -31,6 +31,8 @@ IS_BACKFILL=false
 LIVE_WINDOW_START=""
 LIVE_WINDOW_END=""
 LIVE_PREVIOUS_WEEK=""
+LIVE_PREVIOUS_WEEK_SOURCE=""
+OPEN_PRS_CACHE=""
 SCAN_RETRIED=false
 VERIFY_RETRIED=false
 
@@ -82,6 +84,7 @@ TODAY="$(date +%Y-%m-%d)"
 REPORT_JSON="$REPORTS/intel_report_${DATE}.json"
 SCAN_DEGRADE_FILE="$REPORTS/scan_degrade_reasons.txt"
 VERIFY_INITIAL_FEEDBACK="$REPORTS/verify_initial_feedback.txt"
+VERIFY_WARNINGS="$REPORTS/verify_duplicate_warnings.txt"
 PR_REVIEW_SUMMARY="$REPORTS/pr_review_summary.json"
 
 # ── 加载 .env ──
@@ -269,6 +272,21 @@ if end <= start:
 PY
 fi
 
+fetch_open_website_prs() {
+  local raw="[]"
+  if [ -n "${GH_TOKEN:-}" ]; then
+    raw="$(gh pr list \
+      --repo "$WEBSITE_REPO" \
+      --state open \
+      --limit 100 \
+      --json number,title,url,body,createdAt,state,mergeable,mergeStateStatus,statusCheckRollup 2>/dev/null || echo "[]")"
+  fi
+  if [ -z "$raw" ]; then
+    raw="[]"
+  fi
+  printf '%s' "$raw"
+}
+
 publish_via_pr() {
   local year="$1"
   local week="$2"
@@ -285,14 +303,8 @@ publish_via_pr() {
   #   skip duplicate creation and alert Kai.
   # - If existing open PR(s) are for a different date or are conflicting / failing CI,
   #   open a fresh PR on a brand-new branch and reference the existing PR(s) in the body.
-  local open_prs_json="[]"
-  if [ -n "${GH_TOKEN:-}" ]; then
-    open_prs_json="$(gh pr list \
-      --repo "$WEBSITE_REPO" \
-      --state open \
-      --limit 100 \
-      --json number,title,url,body,createdAt,mergeable,mergeStateStatus,statusCheckRollup 2>/dev/null || echo "[]")"
-  fi
+  local open_prs_json
+  open_prs_json="$(fetch_open_website_prs)"
 
   local pr_decision_json pr_action pr_note existing_pr
   pr_decision_json="$(
@@ -364,6 +376,34 @@ publish_via_pr() {
     return 0
   fi
 
+  local website_pytest_status="skipped"
+  local website_pytest_exit=""
+  local website_pytest_log="$REPORTS/website_pytest.log"
+  rm -f "$website_pytest_log"
+  if [ -d "$publish_dir/tests" ]; then
+    echo "  → 运行官网 CI 测试预检（python -m pytest -q tests）..."
+    set +e
+    (
+      cd "$publish_dir" && \
+      "$PYTHON_BRIEF" -m pytest -q tests
+    ) > "$website_pytest_log" 2>&1
+    website_pytest_exit=$?
+    set -e
+    if [ "$website_pytest_exit" -eq 0 ]; then
+      website_pytest_status="passed"
+      echo "  ✓ 官网 CI 测试预检通过"
+    elif [ "$website_pytest_exit" -eq 5 ]; then
+      website_pytest_status="passed"
+      echo "  ✓ 官网 CI 测试预检完成（未收集到用例，exit=5）"
+    else
+      website_pytest_status="failed"
+      warn "官网 CI 预检失败（exit=${website_pytest_exit}），仍将照常开出 PR 等待刘凯确认，并在正文与私聊中标注"
+      tail -n 20 "$website_pytest_log" || true
+    fi
+  else
+    warn "发布 worktree 中缺少 tests/ 目录，跳过官网 CI 测试预检"
+  fi
+
   PUBLISH_CHANGED=true
   git -C "$publish_dir" config user.name "${GIT_AUTHOR_NAME:-github-actions[bot]}"
   git -C "$publish_dir" config user.email "${GIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}"
@@ -400,11 +440,17 @@ publish_via_pr() {
         --window-start "$eff_start" \
         --window-end "$eff_end" \
         --previous-week "$LIVE_PREVIOUS_WEEK" \
+        --previous-week-source "$LIVE_PREVIOUS_WEEK_SOURCE" \
         --degrade-file "$SCAN_DEGRADE_FILE" \
         --scan-retried "$SCAN_RETRIED" \
         --skip-scan "$SKIP_SCAN" \
         --verify-retried "$VERIFY_RETRIED" \
         --pr-note "$pr_note" \
+        --config "$RADAR_DIR/config.yaml" \
+        --website-pytest-status "$website_pytest_status" \
+        --website-pytest-log "$website_pytest_log" \
+        --website-pytest-exit "$website_pytest_exit" \
+        --duplicate-warnings-file "$VERIFY_WARNINGS" \
         --summary-out "$PR_REVIEW_SUMMARY" 2>/dev/null || true
     )"
   fi
@@ -435,6 +481,12 @@ EOF
 - bash run_weekly.sh ${DATE} ${week} --skip-deploy
 EOF
 )
+    fi
+    if [ "$website_pytest_status" = "failed" ]; then
+      pr_body="${pr_body}
+
+## Website CI Precheck
+- 官网 CI 预检失败（exit=${website_pytest_exit}，详见 website_pytest.log）"
     fi
     if [ -n "$pr_note" ]; then
       pr_body="${pr_body}
@@ -531,6 +583,9 @@ echo "════════════════════════�
 if [ "$SKIP_SCAN" = true ]; then
   warn "跳过扫描（--skip-scan）"
   [ -d "$REPORTS" ] || fail "扫描数据目录不存在: $REPORTS"
+  if [ -f "$REPORTS/radar_scan.retry.log" ]; then
+    SCAN_RETRIED=true
+  fi
 else
   if [ "$WITH_RECIPE" = true ]; then
     step 1 "Radar 扫描 + DataRecipe 分析"
@@ -544,12 +599,15 @@ else
     SCAN_ARGS=(--window-start "$WINDOW_START" --window-end "$WINDOW_END" --json)
   else
     ISSUES_FOR_LIVE="$WEBSITE_DIR/insights/.issues.json"
+    OPEN_PRS_CACHE="$(fetch_open_website_prs)"
     LIVE_WINDOW_JSON="$(
+      printf '%s' "$OPEN_PRS_CACHE" | \
       PYTHONPATH="$RADAR_DIR/src${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BRIEF" \
         "$RADAR_DIR/src/weekly_window.py" \
         resolve-live \
         --issues "$ISSUES_FOR_LIVE" \
-        --today "$DATE" 2>&1
+        --today "$DATE" \
+        --open-prs 2>&1
     )" || fail "解析 live 扫描窗口失败: $LIVE_WINDOW_JSON"
     LIVE_WINDOW_ANCHORED="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print("true" if json.load(sys.stdin).get("anchored") else "false")')"
     if [ "$LIVE_WINDOW_ANCHORED" = true ]; then
@@ -557,9 +615,15 @@ else
       LIVE_WINDOW_END="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin)["end"])')"
       LIVE_WINDOW_DAYS="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin)["days"])')"
       LIVE_PREVIOUS_WEEK="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin).get("previous_week",""))')"
+      LIVE_PREVIOUS_WEEK_SOURCE="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print(json.load(sys.stdin).get("anchor_source",""))')"
+      LIVE_PREVIOUS_PR_NUM="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; v=json.load(sys.stdin).get("previous_pr_number"); print("" if v is None else v)')"
       LIVE_WINDOW_EXTENDED="$(printf '%s' "$LIVE_WINDOW_JSON" | "$PYTHON_BRIEF" -c 'import json,sys; print("true" if json.load(sys.stdin).get("extended") else "false")')"
       SCAN_ARGS=(--window-start "$LIVE_WINDOW_START" --window-end "$LIVE_WINDOW_END" --live-window --json)
-      echo "  实时扫描窗口: ${LIVE_WINDOW_START} 至 ${LIVE_WINDOW_END}（${LIVE_WINDOW_DAYS} 天，锚定上一期 ${LIVE_PREVIOUS_WEEK:-无周号}）"
+      if [ "$LIVE_PREVIOUS_WEEK_SOURCE" = "open_pr" ]; then
+        echo "  实时扫描窗口: ${LIVE_WINDOW_START} 至 ${LIVE_WINDOW_END}（${LIVE_WINDOW_DAYS} 天，锚定未合并 PR ${LIVE_PREVIOUS_WEEK:-无周号}${LIVE_PREVIOUS_PR_NUM:+ #${LIVE_PREVIOUS_PR_NUM}}）"
+      else
+        echo "  实时扫描窗口: ${LIVE_WINDOW_START} 至 ${LIVE_WINDOW_END}（${LIVE_WINDOW_DAYS} 天，锚定上一期 ${LIVE_PREVIOUS_WEEK:-无周号}）"
+      fi
       if [ "$LIVE_WINDOW_EXTENDED" = true ]; then
         warn "本期实时扫描窗口为 ${LIVE_WINDOW_DAYS} 天（超过常规 7 天），将照实覆盖并在 PR 正文注明"
       fi
@@ -643,29 +707,50 @@ fi
 # ══════════════════════════════════════════════════════
 step 1.5 "校验周刊日期窗口"
 [ -f "$REPORT_JSON" ] || fail "缺少报告 JSON，无法校验日期窗口: $REPORT_JSON"
-ISSUES_REGISTRY="$WEBSITE_DIR/insights/.issues.json"
-if [ -f "$ISSUES_REGISTRY" ]; then
-  WINDOW_CHECK_OUTPUT="$(PYTHONPATH="$RADAR_DIR/src:$RADAR_DIR${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BRIEF" - "$REPORT_JSON" "$ISSUES_REGISTRY" <<'PY'
+if [ "$SKIP_SCAN" = true ] && [ -z "$WINDOW_START" ] && [ -z "$LIVE_WINDOW_START" ]; then
+  while IFS=$'\t' read -r kind value; do
+    case "$kind" in
+      backfill)
+        if [ "$value" = "true" ]; then IS_BACKFILL=true; fi ;;
+      start)
+        if [ "$IS_BACKFILL" = true ]; then WINDOW_START="$value"; else LIVE_WINDOW_START="$value"; fi ;;
+      end)
+        if [ "$IS_BACKFILL" = true ]; then WINDOW_END="$value"; else LIVE_WINDOW_END="$value"; fi ;;
+    esac
+  done < <("$PYTHON_BRIEF" - "$REPORT_JSON" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-from weekly_window import find_overlaps, window_from_report
-
-report_path, issues_path = map(Path, sys.argv[1:3])
-report = json.loads(report_path.read_text(encoding="utf-8"))
-issues = json.loads(issues_path.read_text(encoding="utf-8"))
-candidate = window_from_report(report)
-conflicts = find_overlaps(candidate, issues if isinstance(issues, list) else [])
-if conflicts:
-    print(json.dumps({"candidate": candidate.as_dict(), "conflicts": conflicts}, ensure_ascii=False))
-    raise SystemExit(2)
-print(json.dumps({"candidate": candidate.as_dict(), "conflicts": []}, ensure_ascii=False))
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+period = report.get("period") if isinstance(report.get("period"), dict) else {}
+print("backfill\t%s" % ("true" if period.get("backfill") else "false"))
+start = str(period.get("start") or "")[:10]
+end = str(period.get("end") or "")[:10]
+if start:
+    print("start\t%s" % start)
+if end:
+    print("end\t%s" % end)
 PY
-  )" || fail "报告日期窗口与已有周刊重叠，已阻止发布: $WINDOW_CHECK_OUTPUT"
+  )
+fi
+if [ -z "$OPEN_PRS_CACHE" ]; then
+  OPEN_PRS_CACHE="$(fetch_open_website_prs)"
+fi
+ISSUES_REGISTRY="$WEBSITE_DIR/insights/.issues.json"
+if [ -f "$ISSUES_REGISTRY" ] || [ "$OPEN_PRS_CACHE" != "[]" ]; then
+  WINDOW_CHECK_OUTPUT="$(
+    printf '%s' "$OPEN_PRS_CACHE" | \
+    PYTHONPATH="$RADAR_DIR/src:$RADAR_DIR${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BRIEF" \
+      "$RADAR_DIR/src/weekly_window.py" \
+      check-overlap \
+      --report "$REPORT_JSON" \
+      --issues "$ISSUES_REGISTRY" \
+      --open-prs 2>&1
+  )" || fail "报告日期窗口与已有周刊或未合并发布 PR 重叠，已阻止发布: $WINDOW_CHECK_OUTPUT"
   echo "  窗口: $WINDOW_CHECK_OUTPUT"
 else
-  warn "官网期刊注册表不存在，跳过窗口去重: $ISSUES_REGISTRY"
+  warn "官网期刊注册表不存在且无未合并发布 PR，跳过窗口去重: $ISSUES_REGISTRY"
 fi
 
 # ══════════════════════════════════════════════════════
@@ -684,6 +769,7 @@ else
   "$VENV/python" "$RADAR_DIR/analyze_insights.py" \
     --date "$DATE" \
     --radar-dir "$RADAR_DIR" \
+    --website-dir "$WEBSITE_DIR" \
     2>&1 | tee "$REPORTS/insights_analysis.log"
 
   [ -f "$INSIGHTS_FILE" ] || fail "分析脚本未生成 insights 文件"
@@ -696,11 +782,15 @@ fi
 step 2.5 "确定性核对洞察正文"
 VERIFY_FEEDBACK="$REPORTS/verify_feedback.txt"
 VERIFY_RETRIED=false
-rm -f "$VERIFY_FEEDBACK" "$VERIFY_INITIAL_FEEDBACK" "$REPORTS/insights_analysis.retry.log"
+rm -f "$VERIFY_FEEDBACK" "$VERIFY_INITIAL_FEEDBACK" "$VERIFY_WARNINGS" \
+  "$REPORTS/insights_analysis.retry.log" "$REPORTS/verify_insights.log" "$REPORTS/verify_insights.retry.log"
 if ! "$VENV/python" "$RADAR_DIR/verify_insights.py" \
   --date "$DATE" \
   --radar-dir "$RADAR_DIR" \
-  --feedback-out "$VERIFY_FEEDBACK"; then
+  --website-dir "$WEBSITE_DIR" \
+  --feedback-out "$VERIFY_FEEDBACK" \
+  --warnings-out "$VERIFY_WARNINGS" \
+  2>&1 | tee "$REPORTS/verify_insights.log"; then
   warn "洞察正文确定性核对未通过，带上报错反馈重试生成一次..."
   VERIFY_RETRIED=true
   if [ -f "$VERIFY_FEEDBACK" ]; then
@@ -712,13 +802,17 @@ if ! "$VENV/python" "$RADAR_DIR/verify_insights.py" \
   "$VENV/python" "$RADAR_DIR/analyze_insights.py" \
     --date "$DATE" \
     --radar-dir "$RADAR_DIR" \
+    --website-dir "$WEBSITE_DIR" \
     --feedback-file "$VERIFY_FEEDBACK" \
     2>&1 | tee "$REPORTS/insights_analysis.retry.log"
 
   "$VENV/python" "$RADAR_DIR/verify_insights.py" \
     --date "$DATE" \
     --radar-dir "$RADAR_DIR" \
+    --website-dir "$WEBSITE_DIR" \
     --feedback-out "$VERIFY_FEEDBACK" \
+    --warnings-out "$VERIFY_WARNINGS" \
+    2>&1 | tee "$REPORTS/verify_insights.retry.log" \
     || fail "洞察正文确定性核对重试后仍未通过，已阻止生成页面和创建 PR"
   echo -e "${GREEN}✓ 重试后洞察正文核对通过${NC}"
 fi
@@ -745,14 +839,10 @@ else:
     ISSUES_MAX_WEEK=$(( $(date +%V | sed 's/^0//') - 1 ))
   }
 
-  OPEN_PRS_FOR_WEEK="[]"
-  if [ -n "${GH_TOKEN:-}" ]; then
-    OPEN_PRS_FOR_WEEK="$(gh pr list \
-      --repo "$WEBSITE_REPO" \
-      --state open \
-      --limit 100 \
-      --json number,title,url,body,createdAt 2>/dev/null || echo "[]")"
+  if [ -z "$OPEN_PRS_CACHE" ]; then
+    OPEN_PRS_CACHE="$(fetch_open_website_prs)"
   fi
+  OPEN_PRS_FOR_WEEK="$OPEN_PRS_CACHE"
 
   WEEK_INFO_JSON="$(
     printf '%s' "$OPEN_PRS_FOR_WEEK" | \

@@ -13,9 +13,59 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - pyyaml is in requirements.txt
+    yaml = None  # type: ignore[assignment]
 
 DEFAULT_LIVE_WINDOW_DAYS = 7
+DEFAULT_KNOWN_DEGRADED_SOURCES: frozenset[str] = frozenset(
+    {"gh_trending", "semantic_scholar", "x", "reddit"}
+)
+
+_SOURCE_ALIASES: dict[str, str] = {
+    "gh_trending": "gh_trending",
+    "gh-trending": "gh_trending",
+    "github_trending": "gh_trending",
+    "github-trending": "gh_trending",
+    "github trending": "gh_trending",
+    "semantic_scholar": "semantic_scholar",
+    "semantic-scholar": "semantic_scholar",
+    "semantic scholar": "semantic_scholar",
+    "x": "x",
+    "twitter": "x",
+    "x/twitter": "x",
+    "x_twitter": "x",
+    "x_tweets": "x",
+    "x tweets": "x",
+    "x_tracker": "x",
+    "reddit": "reddit",
+    "reddit_tracker": "reddit",
+    "kaggle": "kaggle",
+    "github": "github",
+    "github_repos": "github",
+    "github repos": "github",
+    "blogs": "blogs",
+    "blog": "blogs",
+    "blog_posts": "blogs",
+    "blog posts": "blogs",
+    "papers": "papers",
+    "arxiv": "papers",
+    "hf_papers": "papers",
+    "datasets": "datasets",
+    "labs": "datasets",
+    "vendors": "datasets",
+    "hf_general": "datasets",
+    "hn": "hn",
+    "hacker news": "hn",
+    "hacker_news": "hn",
+    "modelscope": "modelscope",
+    "producthunt": "producthunt",
+    "product hunt": "producthunt",
+    "product_hunt": "producthunt",
+}
 
 _RUNTIME_SOURCE_ERR_RE = re.compile(r"✗\s+([a-zA-Z0-9_]+)\s*:\s*(.+)$")
 _ANOMALY_BULLET_RE = re.compile(r"^\s*-\s+(?::warning:\s*|⚠\s*)?(.+?)\s*$")
@@ -28,6 +78,261 @@ _SECRET_TOKEN_RE = re.compile(r"(?:sk-[A-Za-z0-9_-]{8,}|kly-proxy-[A-Za-z0-9_-]{
 _VERIFY_ITEM_RE = re.compile(r"^\s*\d+\.\s+\[([A-Z0-9_]+)\]\s*(.+)$")
 _COMPARED_AGAINST_RE = re.compile(r"^>\s*Compared against:\s*(\S+)", re.MULTILINE)
 _SECTION_COUNT_RE = re.compile(r"^##\s+([A-Za-z0-9 &]+?)\s+\((?:Top\s+)?(\d+)\)\s*$", re.MULTILINE)
+_DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_NO_FLAG_RE = re.compile(r"^--no-([a-z0-9-]+)\b", re.IGNORECASE)
+_ZERO_DATA_RULE_RE = re.compile(r"^zero_data_([a-z0-9_]+)$", re.IGNORECASE)
+_PYTEST_FAIL_RE = re.compile(r"^(?:FAILED|ERROR)\s+(collecting\s+\S+|\S+)")
+_PYTEST_SUMMARY_RE = re.compile(
+    r"^(?:=+\s*)?(?:\d+\s+(?:failed|passed|skipped|error|errors|xfailed|xpassed|warnings?|deselected)(?:,\s*)?)+(?:\s+in\s+[\d.]+s(?:\s*\([^)]*\))?)?(?:\s*=+)?$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_source_name(name: str) -> str:
+    cleaned = re.sub(r"\s+", " ", str(name or "").strip().lower())
+    return _SOURCE_ALIASES.get(cleaned, cleaned.replace("-", "_").replace(" ", "_"))
+
+
+def _match_source_key(text: str) -> str | None:
+    stripped = str(text or "").strip()
+    if not stripped:
+        return None
+    m_flag = _NO_FLAG_RE.match(stripped)
+    if m_flag:
+        return _normalize_source_name(m_flag.group(1))
+    m_rule = _ZERO_DATA_RULE_RE.match(stripped)
+    if m_rule:
+        return _normalize_source_name(m_rule.group(1))
+    head = re.split(r"[:：←]", stripped, maxsplit=1)[0].strip().lower()
+    head = re.sub(r"\s+", " ", head)
+    if head in _SOURCE_ALIASES:
+        return _SOURCE_ALIASES[head]
+    return None
+
+
+def load_known_degraded_sources(config_path: Path | None) -> frozenset[str]:
+    """Load ``publish_review.known_degraded_sources`` from ``config.yaml``."""
+    if config_path is None or yaml is None or not Path(config_path).is_file():
+        return DEFAULT_KNOWN_DEGRADED_SOURCES
+    try:
+        cfg = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+    except Exception:
+        return DEFAULT_KNOWN_DEGRADED_SOURCES
+    if not isinstance(cfg, Mapping):
+        return DEFAULT_KNOWN_DEGRADED_SOURCES
+    review_cfg = cfg.get("publish_review")
+    if not isinstance(review_cfg, Mapping) or "known_degraded_sources" not in review_cfg:
+        return DEFAULT_KNOWN_DEGRADED_SOURCES
+    raw = review_cfg.get("known_degraded_sources")
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(_normalize_source_name(item) for item in raw if str(item or "").strip())
+
+
+def _find_previous_report_json(reports_dir: Path, report_date: str) -> tuple[str, Path | None]:
+    """Find the most recent sibling ``intel_report_<date>.json`` strictly before ``report_date``."""
+    parent = reports_dir.parent
+    if not parent.is_dir():
+        return "", None
+    candidates = sorted(
+        (
+            entry
+            for entry in parent.iterdir()
+            if entry.is_dir()
+            and not entry.is_symlink()
+            and _DATE_DIR_RE.fullmatch(entry.name)
+            and (not report_date or entry.name < report_date)
+        ),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    for entry in candidates:
+        jp = entry / f"intel_report_{entry.name}.json"
+        if jp.is_file():
+            return entry.name, jp
+    return "", None
+
+
+def _source_count_rows(counts: Mapping[str, int]) -> list[tuple[str, str, str]]:
+    return [
+        ("datasets", "Datasets (HF/汇总)", "datasets"),
+        ("papers", "Papers (arXiv + HF)", "papers"),
+        ("blog_posts", "Blog posts", "blogs"),
+        (
+            "github_repos",
+            f"GitHub repos ({counts['github_orgs']} orgs, {counts['github_high_relevance']} high)",
+            "github",
+        ),
+        ("x_tweets", "X tweets", "x"),
+        ("hn", "Hacker News", "hn"),
+        ("reddit", "Reddit", "reddit"),
+        ("modelscope", "ModelScope", "modelscope"),
+        ("kaggle", "Kaggle", "kaggle"),
+        ("semantic_scholar", "Semantic Scholar", "semantic_scholar"),
+        ("gh_trending", "GitHub Trending", "gh_trending"),
+        ("producthunt", "Product Hunt", "producthunt"),
+    ]
+
+
+def _compute_source_drops(
+    counts: Mapping[str, int],
+    prev_counts: Mapping[str, int] | None,
+    known_degraded: frozenset[str],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Detect non-known-degraded sources that dropped >50% or from non-zero to zero."""
+    if not prev_counts:
+        return [], {}
+    drops: list[dict[str, Any]] = []
+    by_key: dict[str, dict[str, Any]] = {}
+    for key, label, canonical in _source_count_rows(counts):
+        if canonical in known_degraded:
+            continue
+        prev_val = int(prev_counts.get(key, 0) or 0)
+        curr_val = int(counts.get(key, 0) or 0)
+        if prev_val <= 0:
+            continue
+        short_label = label.split(" (", 1)[0]
+        if curr_val == 0:
+            entry = {
+                "source": canonical,
+                "key": key,
+                "label": short_label,
+                "prev": prev_val,
+                "curr": curr_val,
+                "kind": "dropped_to_zero",
+                "message": f"{short_label}：上期 {prev_val} → 本期 0（由非零变为零）",
+            }
+            drops.append(entry)
+            by_key[key] = entry
+        elif (prev_val - curr_val) * 2 > prev_val:
+            drop_pct = round((prev_val - curr_val) * 100 / prev_val)
+            entry = {
+                "source": canonical,
+                "key": key,
+                "label": short_label,
+                "prev": prev_val,
+                "curr": curr_val,
+                "kind": "dropped_over_half",
+                "drop_pct": drop_pct,
+                "message": f"{short_label}：上期 {prev_val} → 本期 {curr_val}（下降 {drop_pct}%）",
+            }
+            drops.append(entry)
+            by_key[key] = entry
+    return drops, by_key
+
+
+def _extract_alerts(alerts_path: Path, known_degraded: frozenset[str]) -> dict[str, Any]:
+    """Load persisted ``AlertManager`` output for inclusion in the PR body."""
+    empty = {"total": 0, "items": [], "new_critical": [], "known_degraded": []}
+    if not alerts_path.is_file():
+        return empty
+    try:
+        loaded = json.loads(alerts_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return empty
+    if not isinstance(loaded, list):
+        return empty
+
+    severity_rank = {"critical": 0, "warning": 1, "info": 2}
+    items: list[dict[str, str]] = []
+    new_critical: list[dict[str, str]] = []
+    known_items: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for raw in loaded:
+        if not isinstance(raw, Mapping):
+            continue
+        rule = str(raw.get("rule") or "").strip()
+        severity = str(raw.get("severity") or "info").strip().lower()
+        title = _sanitize_text(str(raw.get("title") or ""), max_len=160)
+        if not title:
+            continue
+        dedup_key = (rule, title)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        entry = {"rule": rule, "severity": severity, "title": title}
+        src_key = _match_source_key(rule)
+        if rule.lower().startswith("zero_data_") and src_key in known_degraded:
+            known_items.append(entry)
+            continue
+        items.append(entry)
+        if severity == "critical":
+            new_critical.append(entry)
+
+    items.sort(key=lambda item: severity_rank.get(item["severity"], 3))
+    return {
+        "total": len(items) + len(known_items),
+        "items": items,
+        "new_critical": new_critical,
+        "known_degraded": known_items,
+    }
+
+
+def _extract_website_pytest_info(
+    status: str = "",
+    log_path: Path | None = None,
+    exit_code: str | int | None = "",
+) -> dict[str, Any]:
+    """Parse ``python -m pytest -q tests`` precheck output from the website worktree."""
+    norm = str(status or "").strip().lower()
+    if norm not in {"passed", "failed", "skipped"}:
+        norm = "not_run"
+
+    code_int: int | None = None
+    if exit_code not in (None, ""):
+        try:
+            code_int = int(exit_code)
+        except (TypeError, ValueError):
+            code_int = None
+
+    failed_tests: list[str] = []
+    seen_tests: set[str] = set()
+    summary_line = ""
+    error_excerpt = ""
+    if log_path is not None and log_path.is_file():
+        try:
+            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        non_empty: list[str] = []
+        for raw_line in lines:
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            non_empty.append(stripped)
+            m_fail = _PYTEST_FAIL_RE.match(stripped)
+            if m_fail:
+                node = _sanitize_text(m_fail.group(1), max_len=160)
+                if node and node not in seen_tests:
+                    seen_tests.add(node)
+                    failed_tests.append(node)
+            if _PYTEST_SUMMARY_RE.match(stripped):
+                summary_line = _sanitize_text(stripped.strip("= "), max_len=120)
+        if norm == "failed" and not failed_tests and non_empty:
+            error_excerpt = _sanitize_text(non_empty[-1], max_len=200)
+
+    if norm == "passed":
+        label = f"通过（{summary_line}）" if summary_line else "通过"
+    elif norm == "failed":
+        if failed_tests:
+            label = f"官网 CI 预检失败（{len(failed_tests)} 项失败）"
+        elif code_int is not None:
+            label = f"官网 CI 预检失败（exit={code_int}）"
+        else:
+            label = "官网 CI 预检失败"
+    elif norm == "skipped":
+        label = "已跳过（未找到 tests/ 目录）"
+    else:
+        label = "未运行"
+
+    return {
+        "status": norm,
+        "exit_code": code_int,
+        "summary_line": summary_line,
+        "failed_tests": failed_tests,
+        "error_excerpt": error_excerpt,
+        "label": label,
+    }
 
 
 def _sanitize_text(text: str, *, max_len: int = 180) -> str:
@@ -349,16 +654,25 @@ def build_pr_review_artifacts(
     report_date: str,
     reports_dir: Path,
     report_json_path: Path | None = None,
+    prev_report_json_path: Path | None = None,
     is_backfill: bool = False,
     window_start: str = "",
     window_end: str = "",
     previous_week: str = "",
+    previous_week_source: str = "",
     degrade_reasons: Sequence[str] = (),
     scan_retried: bool = False,
     skip_scan: bool = False,
     verify_retried: bool | None = None,
     pr_note: str = "",
     default_model: str = "",
+    config_path: Path | None = None,
+    known_degraded_sources: Iterable[str] | None = None,
+    website_pytest_status: str = "",
+    website_pytest_log: Path | None = None,
+    website_pytest_exit: str | int | None = "",
+    duplicate_warnings: Sequence[str] = (),
+    alerts_json_path: Path | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Return ``(pr_body_markdown, compact_summary_dict)``."""
     reports_dir = Path(reports_dir)
@@ -372,6 +686,28 @@ def build_pr_review_artifacts(
         except (OSError, json.JSONDecodeError):
             report = {}
 
+    if known_degraded_sources is not None:
+        known_degraded = frozenset(
+            _normalize_source_name(s) for s in known_degraded_sources if str(s or "").strip()
+        )
+    else:
+        known_degraded = load_known_degraded_sources(config_path)
+
+    prev_report_date = ""
+    prev_counts: dict[str, int] | None = None
+    prev_path = prev_report_json_path
+    if prev_path is None:
+        prev_report_date, prev_path = _find_previous_report_json(reports_dir, report_date)
+    elif Path(prev_path).is_file():
+        prev_report_date = Path(prev_path).parent.name
+    if prev_path is not None and Path(prev_path).is_file():
+        try:
+            prev_loaded = json.loads(Path(prev_path).read_text(encoding="utf-8"))
+            if isinstance(prev_loaded, Mapping):
+                prev_counts = _extract_source_counts(prev_loaded)
+        except (OSError, json.JSONDecodeError):
+            prev_counts = None
+
     window = _parse_window_info(
         report,
         report_date=report_date,
@@ -381,22 +717,65 @@ def build_pr_review_artifacts(
         previous_week=previous_week,
     )
     counts = _extract_source_counts(report)
-    clean_degrade = [_sanitize_text(r, max_len=160) for r in degrade_reasons if str(r).strip()]
-    runtime_errors = _extract_runtime_source_errors(reports_dir)
-    warnings = _extract_quality_warnings(report, reports_dir / f"intel_report_{report_date}_anomalies.md")
+    all_degrade = [_sanitize_text(r, max_len=160) for r in degrade_reasons if str(r).strip()]
+    all_runtime_errors = _extract_runtime_source_errors(reports_dir)
+    all_warnings = _extract_quality_warnings(report, reports_dir / f"intel_report_{report_date}_anomalies.md")
+
+    new_degrade: list[str] = []
+    new_runtime_errors: list[str] = []
+    new_warnings: list[str] = []
+    known_degraded_items: list[str] = []
+
+    for reason in all_degrade:
+        if _match_source_key(reason) in known_degraded:
+            known_degraded_items.append(f"降级：{reason}")
+        else:
+            new_degrade.append(reason)
+    for err in all_runtime_errors:
+        if _match_source_key(err) in known_degraded:
+            known_degraded_items.append(f"运行时源错误：{err}")
+        else:
+            new_runtime_errors.append(err)
+    for w in all_warnings:
+        if _match_source_key(w) in known_degraded:
+            known_degraded_items.append(f"质量告警：{w}")
+        else:
+            new_warnings.append(w)
+
+    source_drops, drops_by_key = _compute_source_drops(counts, prev_counts, known_degraded)
+    alerts_info = _extract_alerts(alerts_json_path or (reports_dir / "alerts.json"), known_degraded)
+    for known_alert in alerts_info["known_degraded"]:
+        known_degraded_items.append(f"告警：{known_alert['title']}")
+
+    website_pytest = _extract_website_pytest_info(
+        website_pytest_status,
+        website_pytest_log,
+        website_pytest_exit,
+    )
+    clean_dup_warnings = [
+        _sanitize_text(w, max_len=200) for w in duplicate_warnings if str(w or "").strip()
+    ]
     llm = _extract_llm_route(reports_dir, default_model=default_model)
     verify = _extract_verify_info(reports_dir, verify_retried=verify_retried)
     changes = _parse_changes_markdown(reports_dir / f"intel_report_{report_date}_changes.md")
 
-    has_source_issues = bool(clean_degrade or runtime_errors or scan_retried)
-    if skip_scan and not has_source_issues:
-        source_status_short = "跳过扫描（沿用已有报告）"
-    elif not has_source_issues:
-        source_status_short = "正常（无自动降级）"
-    else:
-        issue_count = len(clean_degrade) + len(runtime_errors)
+    has_new_source_issues = bool(new_degrade or new_runtime_errors or scan_retried or source_drops)
+    if new_degrade or new_runtime_errors or scan_retried:
+        issue_count = len(new_degrade) + len(new_runtime_errors)
         retry_tag = "，首轮扫描失败已降级重试" if scan_retried else ""
-        source_status_short = f"部分降级/异常（{issue_count} 项{retry_tag}）"
+        source_status_short = f"部分降级/异常（{issue_count} 项新问题{retry_tag}）"
+    elif source_drops:
+        source_status_short = f"较上期骤降（{len(source_drops)} 项）"
+    elif skip_scan:
+        source_status_short = (
+            "跳过扫描（沿用已有报告；仅含已知长期降级）"
+            if known_degraded_items
+            else "跳过扫描（沿用已有报告）"
+        )
+    elif known_degraded_items:
+        source_status_short = "正常（无新增降级；已知长期降级已单列）"
+    else:
+        source_status_short = "正常（无自动降级）"
 
     lines: list[str] = ["## Summary"]
     if window["backfill"]:
@@ -410,7 +789,12 @@ def build_pr_review_artifacts(
         lines.append(f"- publish Frontier Insights {week} through {report_date} in zh/en")
         lines.append("- add source contexts, issue registries, bilingual OG/QR assets, and synced llms*.txt / llms-manifest.json")
         if window["start"] and window["end"]:
-            anchor_note = f"（锚定上一期 {window['previous_week']} 的 `date_end`）" if window["previous_week"] else ""
+            anchor_note = ""
+            if window["previous_week"]:
+                if previous_week_source == "open_pr":
+                    anchor_note = f"（锚定未合并 PR {window['previous_week']} 的窗口终点）"
+                else:
+                    anchor_note = f"（锚定上一期 {window['previous_week']} 的 `date_end`）"
             days_note = f"，共 {window['days']} 天" if window["days"] is not None else ""
             lines.append(f"- Live window: {window['start']} 至 {window['end']}（左闭右开{days_note}{anchor_note}）")
         if window["extended"]:
@@ -427,18 +811,54 @@ def build_pr_review_artifacts(
             f"- **来源状态**：{source_status_short}",
         ]
     )
-    if clean_degrade:
-        for reason in clean_degrade:
-            lines.append(f"  - 降级：{reason}")
-    if runtime_errors:
-        for err in runtime_errors:
-            lines.append(f"  - 运行时源错误：{err}")
+    for reason in new_degrade:
+        lines.append(f"  - 降级：{reason}")
+    for err in new_runtime_errors:
+        lines.append(f"  - 运行时源错误：{err}")
 
-    lines.append(f"- **数据质量警告**：{len(warnings)} 项" if warnings else "- **数据质量警告**：无")
-    for w in warnings:
+    if source_drops:
+        lines.append(f"- **较上期来源骤降**：{len(source_drops)} 项（计入需关注）")
+        for drop in source_drops:
+            lines.append(f"  - {drop['message']}")
+
+    if known_degraded_items:
+        lines.append(f"- **已知长期降级**：{len(known_degraded_items)} 项（不计入需关注）")
+        for item in known_degraded_items:
+            lines.append(f"  - {item}")
+
+    lines.append(f"- **数据质量警告**：{len(new_warnings)} 项" if new_warnings else "- **数据质量警告**：无")
+    for w in new_warnings:
         lines.append(f"  - {w}")
 
+    if alerts_info["items"]:
+        lines.append(f"- **告警记录（alerting）**：{len(alerts_info['items'])} 条")
+        max_show = 20
+        for item in alerts_info["items"][:max_show]:
+            lines.append(f"  - [{item['severity'].upper()}] {item['title']}")
+        if len(alerts_info["items"]) > max_show:
+            lines.append(f"  - …其余 {len(alerts_info['items']) - max_show} 条详见 `alerts.json`")
+    else:
+        lines.append("- **告警记录（alerting）**：无")
+
     lines.append(f"- **成稿核对**：{verify['status']}")
+    if clean_dup_warnings:
+        lines.append(f"- **近 3 期重复标识提醒**：{len(clean_dup_warnings)} 项（不阻断发刊）")
+        for w in clean_dup_warnings:
+            lines.append(f"  - {w}")
+    else:
+        lines.append("- **近 3 期重复标识提醒**：无")
+
+    if website_pytest["status"] != "not_run":
+        lines.append(f"- **官网 CI 预检**：{website_pytest['label']}")
+        if website_pytest["status"] == "failed":
+            max_tests = 20
+            for test_name in website_pytest["failed_tests"][:max_tests]:
+                lines.append(f"  - 失败测试：`{test_name}`")
+            if len(website_pytest["failed_tests"]) > max_tests:
+                lines.append(f"  - …其余 {len(website_pytest['failed_tests']) - max_tests} 项详见 `website_pytest.log`")
+            if website_pytest["error_excerpt"]:
+                lines.append(f"  - 摘要：{website_pytest['error_excerpt']}")
+
     lines.append(f"- **LLM 写稿通道**：{llm['writing']}")
     if llm["translation"]:
         lines.append(f"- **LLM 翻译通道**：{llm['translation']}")
@@ -446,26 +866,33 @@ def build_pr_review_artifacts(
     for mover in changes.get("top_movers") or []:
         lines.append(f"  - Mover: {mover}")
 
-    lines.extend(
-        [
-            "",
-            "### Source Counts",
-            "| 来源 | 条数 |",
-            "| --- | ---: |",
-            f"| Datasets (HF/汇总) | {counts['datasets']} |",
-            f"| Papers (arXiv + HF) | {counts['papers']} |",
-            f"| Blog posts | {counts['blog_posts']} |",
-            f"| GitHub repos ({counts['github_orgs']} orgs, {counts['github_high_relevance']} high) | {counts['github_repos']} |",
-            f"| X tweets | {counts['x_tweets']} |",
-            f"| Hacker News | {counts['hn']} |",
-            f"| Reddit | {counts['reddit']} |",
-            f"| ModelScope | {counts['modelscope']} |",
-            f"| Kaggle | {counts['kaggle']} |",
-            f"| Semantic Scholar | {counts['semantic_scholar']} |",
-            f"| GitHub Trending | {counts['gh_trending']} |",
-            f"| Product Hunt | {counts['producthunt']} |",
-        ]
-    )
+    lines.extend(["", "### Source Counts"])
+    if prev_counts is not None:
+        header_prev = f"上期（{prev_report_date}）" if prev_report_date else "上期"
+        lines.append(f"| 来源 | 条数 | {header_prev} | 变化 |")
+        lines.append("| --- | ---: | ---: | --- |")
+        for key, label, canonical in _source_count_rows(counts):
+            curr_val = counts[key]
+            prev_val = prev_counts.get(key, 0)
+            drop = drops_by_key.get(key)
+            if drop and drop["kind"] == "dropped_to_zero":
+                note = "⚠ 归零（新问题）"
+            elif drop:
+                note = f"⚠ 下降 {drop['drop_pct']}%（新问题）"
+            elif canonical in known_degraded:
+                note = "已知长期降级"
+            elif curr_val == prev_val:
+                note = "0"
+            elif curr_val > prev_val:
+                note = f"+{curr_val - prev_val}"
+            else:
+                note = f"{curr_val - prev_val}"
+            lines.append(f"| {label} | {curr_val} | {prev_val} | {note} |")
+    else:
+        lines.append("| 来源 | 条数 |")
+        lines.append("| --- | ---: |")
+        for key, label, _ in _source_count_rows(counts):
+            lines.append(f"| {label} | {counts[key]} |")
 
     if window["backfill"]:
         gaps_path = reports_dir / "window_gaps.md"
@@ -502,17 +929,32 @@ def build_pr_review_artifacts(
         "date": report_date,
         "window": window,
         "source_status": source_status_short,
-        "degraded": has_source_issues,
-        "degrade_reasons": clean_degrade,
-        "runtime_errors": runtime_errors,
-        "warnings": warnings,
+        "degraded": has_new_source_issues,
+        "degrade_reasons": new_degrade,
+        "runtime_errors": new_runtime_errors,
+        "warnings": new_warnings,
+        "known_degraded_sources": sorted(known_degraded),
+        "known_degraded_items": known_degraded_items,
+        "source_drops": source_drops,
+        "alerts": alerts_info,
         "verify": verify,
+        "duplicate_warnings": clean_dup_warnings,
+        "website_pytest": website_pytest,
         "llm_writing": llm["writing"],
         "llm_translation": llm["translation"],
         "counts": counts,
+        "prev_counts": prev_counts,
+        "prev_report_date": prev_report_date,
         "counts_brief": counts_brief,
         "changes": changes,
-        "needs_attention": bool(has_source_issues or warnings or verify["retried"] or window["extended"]),
+        "needs_attention": bool(
+            has_new_source_issues
+            or new_warnings
+            or alerts_info["new_critical"]
+            or verify["retried"]
+            or window["extended"]
+            or website_pytest["status"] == "failed"
+        ),
         "pr_note": pr_note.strip(),
     }
     return "\n".join(lines) + "\n", summary
@@ -535,16 +977,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--date", required=True)
     parser.add_argument("--reports-dir", required=True)
     parser.add_argument("--report-json", default="")
+    parser.add_argument("--prev-report-json", default="")
     parser.add_argument("--is-backfill", default="false")
     parser.add_argument("--window-start", default="")
     parser.add_argument("--window-end", default="")
     parser.add_argument("--previous-week", default="")
+    parser.add_argument("--previous-week-source", default="")
     parser.add_argument("--degrade-file", default="")
     parser.add_argument("--degrade-reason", action="append", default=[])
     parser.add_argument("--scan-retried", default="false")
     parser.add_argument("--skip-scan", default="false")
     parser.add_argument("--verify-retried", default="")
     parser.add_argument("--pr-note", default="")
+    parser.add_argument("--config", default="")
+    parser.add_argument("--website-pytest-status", default="")
+    parser.add_argument("--website-pytest-log", default="")
+    parser.add_argument("--website-pytest-exit", default="")
+    parser.add_argument("--duplicate-warnings-file", default="")
+    parser.add_argument("--alerts-json", default="")
     parser.add_argument("--default-model", default=os.environ.get("INSIGHTS_OPENAI_MODEL") or os.environ.get("OPENAI_MODEL", ""))
     parser.add_argument("--summary-out", default="")
 
@@ -555,21 +1005,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         if df.is_file():
             reasons.extend(line.strip() for line in df.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip())
 
+    dup_warnings: list[str] = []
+    if args.duplicate_warnings_file:
+        dwf = Path(args.duplicate_warnings_file)
+        if dwf.is_file():
+            dup_warnings.extend(
+                line.strip() for line in dwf.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()
+            )
+
     body, summary = build_pr_review_artifacts(
         week=args.week,
         report_date=args.date,
         reports_dir=Path(args.reports_dir),
         report_json_path=Path(args.report_json) if args.report_json else None,
+        prev_report_json_path=Path(args.prev_report_json) if args.prev_report_json else None,
         is_backfill=bool(_parse_bool(args.is_backfill)),
         window_start=args.window_start,
         window_end=args.window_end,
         previous_week=args.previous_week,
+        previous_week_source=args.previous_week_source,
         degrade_reasons=reasons,
         scan_retried=bool(_parse_bool(args.scan_retried)),
         skip_scan=bool(_parse_bool(args.skip_scan)),
         verify_retried=_parse_bool(args.verify_retried),
         pr_note=args.pr_note,
         default_model=args.default_model,
+        config_path=Path(args.config) if args.config else None,
+        website_pytest_status=args.website_pytest_status,
+        website_pytest_log=Path(args.website_pytest_log) if args.website_pytest_log else None,
+        website_pytest_exit=args.website_pytest_exit,
+        duplicate_warnings=dup_warnings,
+        alerts_json_path=Path(args.alerts_json) if args.alerts_json else None,
     )
 
     if args.summary_out:

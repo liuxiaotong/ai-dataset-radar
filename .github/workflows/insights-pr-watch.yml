@@ -37,7 +37,7 @@ jobs:
       - name: Scan for stale insights PRs and notify Kai (private DM only)
         run: |
           set +e
-          python3 scripts/insights_pr_watch_cli.py --repo "$WEBSITE_REPO" watch --min-hours 24
+          python3 scripts/insights_pr_watch_cli.py --repo "$WEBSITE_REPO" watch --min-hours 24 --urgent-min-hours 2
           rc=$?
           set -e
           if [ "$rc" -ne 0 ]; then

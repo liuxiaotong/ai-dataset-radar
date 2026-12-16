@@ -9,6 +9,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -17,7 +18,12 @@ SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from insights_verifier import format_feedback_prompt, verify_insights_files  # noqa: E402
+from insights_verifier import (  # noqa: E402
+    find_duplicate_identifier_warnings,
+    format_feedback_prompt,
+    load_recent_issues,
+    verify_insights_text,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,6 +35,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--feedback-out",
         help="核对失败时将报错反馈写入此文件，供 analyze_insights.py 带错重试",
+    )
+    parser.add_argument(
+        "--website-dir",
+        default=None,
+        help="官网目录（可选）；提供时对比近 3 期已报道标识并输出非阻断重复提醒",
+    )
+    parser.add_argument(
+        "--recent-issues-limit",
+        type=int,
+        default=3,
+        help="重复标识提醒回看的最近已发布期数（默认 3）",
+    )
+    parser.add_argument(
+        "--warnings-out",
+        default=None,
+        help="将非阻断告警（如近 3 期重复标识提醒）写入此文件，供 PR 正文展示",
     )
     args = parser.parse_args(argv)
 
@@ -51,7 +73,44 @@ def main(argv: list[str] | None = None) -> int:
         print(f"✗ 缺少当期扫描报告 JSON: {report_json_path}", file=sys.stderr)
         return 2
 
-    violations = verify_insights_files(insights_path, report_json_path)
+    insights_text = insights_path.read_text(encoding="utf-8")
+    report = json.loads(report_json_path.read_text(encoding="utf-8"))
+    violations = verify_insights_text(insights_text, report)
+
+    dup_warnings = []
+    if args.website_dir:
+        before_date = args.date or ""
+        if not before_date and isinstance(report, dict):
+            period = report.get("period") or {}
+            if isinstance(period, dict) and period.get("end"):
+                before_date = str(period["end"])[:10]
+        recent = load_recent_issues(
+            Path(args.website_dir),
+            limit=args.recent_issues_limit,
+            before_date=before_date,
+            report=report if isinstance(report, dict) else None,
+        )
+        dup_warnings = find_duplicate_identifier_warnings(
+            insights_text,
+            recent,
+            report=report if isinstance(report, dict) else None,
+        )
+
+    if args.warnings_out:
+        warn_path = Path(args.warnings_out)
+        if dup_warnings:
+            warn_path.write_text(
+                "\n".join(w.format() for w in dup_warnings) + "\n",
+                encoding="utf-8",
+            )
+        elif warn_path.exists():
+            warn_path.unlink()
+
+    if dup_warnings:
+        print(f"  ⚠ 发现 {len(dup_warnings)} 项近 {args.recent_issues_limit} 期重复标识提醒（不阻断发刊）：")
+        for w in dup_warnings:
+            print(f"    - {w.format()}")
+
     if not violations:
         print(f"  ✓ 洞察正文确定性核对通过: {insights_path.name}")
         if args.feedback_out:

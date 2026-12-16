@@ -39,12 +39,14 @@ REPO_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from insights_pr_watch import (  # noqa: E402
+    DEFAULT_URGENT_MIN_HOURS,
     REQUIRED_CONTEXT,
     build_card,
     build_pr_opened_card,
     build_run_failure_card,
     determine_blockers,
-    is_stale,
+    extract_failure_details,
+    should_notify_pr,
 )
 
 DEFAULT_SENDER = str(SCRIPT_DIR / "notify_feishu_card.sh")
@@ -109,10 +111,17 @@ def send_card(card: dict, sender: str, dry_run: bool) -> int:
 def cmd_watch(args: argparse.Namespace) -> int:
     prs = fetch_open_prs(args.repo)
     title_prs = [p for p in prs if p.get("title", "").startswith(args.title_prefix)]
-    stale = [p for p in title_prs if is_stale(p, min_hours=args.min_hours)]
+    stale = [
+        p
+        for p in title_prs
+        if should_notify_pr(p, min_hours=args.min_hours, urgent_min_hours=args.urgent_min_hours)
+    ]
 
     if not stale:
-        print(f"没有超过 {args.min_hours:.0f} 小时的「{args.title_prefix}」PR，无需通知。")
+        print(
+            f"没有达到提醒门槛的「{args.title_prefix}」PR"
+            f"（常规 >= {args.min_hours:g} 小时，CI 失败/冲突 >= {args.urgent_min_hours:g} 小时），无需通知。"
+        )
         return 0
 
     blockers_by_pr = {p["number"]: determine_blockers(p, args.required_context) for p in stale}
@@ -125,10 +134,26 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 
 def cmd_failure(args: argparse.Namespace) -> int:
+    failed_step = args.failed_step or ""
+    last_error = args.last_error or ""
+    if args.log_file and (not failed_step or not last_error):
+        log_path = Path(args.log_file)
+        if log_path.is_file():
+            try:
+                log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                parsed_step, parsed_error = extract_failure_details(log_text)
+                if not failed_step:
+                    failed_step = parsed_step
+                if not last_error:
+                    last_error = parsed_error
+            except OSError:
+                pass
     card = build_run_failure_card(
         run_url=args.run_url,
         run_id=args.run_id,
         workflow_name=args.workflow_name,
+        failed_step=failed_step,
+        last_error=last_error,
     )
     rc = send_card(card, args.sender, dry_run=args.dry_run)
     if rc != 0 and not args.dry_run:
@@ -189,6 +214,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     watch = sub.add_parser("watch", help="Scan all open insights PRs for staleness")
     watch.add_argument("--min-hours", type=float, default=24.0)
+    watch.add_argument(
+        "--urgent-min-hours",
+        type=float,
+        default=DEFAULT_URGENT_MIN_HOURS,
+        help="Shorter threshold (hours) for PRs with failing CI or merge conflicts",
+    )
     watch.set_defaults(func=cmd_watch)
 
     dup = sub.add_parser("dup", help="Report on one known PR (dedup path from run_weekly.sh)")
@@ -202,6 +233,9 @@ def build_parser() -> argparse.ArgumentParser:
     failure.add_argument("--run-url", required=True, help="Actions run URL")
     failure.add_argument("--run-id", default="", help="GitHub Actions run id")
     failure.add_argument("--workflow-name", default="Generate Weekly Insights")
+    failure.add_argument("--log-file", default="", help="Optional run log to extract last step and error line")
+    failure.add_argument("--failed-step", default="", help="Explicit failed step label override")
+    failure.add_argument("--last-error", default="", help="Explicit last error line override")
     failure.set_defaults(func=cmd_failure)
 
     opened = sub.add_parser("opened", help="DM Kai when a new weekly insights PR is opened")

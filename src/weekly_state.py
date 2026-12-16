@@ -25,6 +25,8 @@ DEFAULT_WORKFLOW_PATH = ".github/workflows/weekly-insights.yml"
 DEFAULT_KEEP_REPORTS = 2
 SQLITE_MAGIC = b"SQLite format 3\x00"
 _DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_REPORT_JSON_RE = re.compile(r"^intel_report_(\d{4}-\d{2}-\d{2})\.json$")
+_PROMPT_MD_RE = re.compile(r"^intel_report_(\d{4}-\d{2}-\d{2})_insights_prompt\.md$")
 EXCLUDED_FILENAMES = frozenset({"watermarks.json"})
 
 
@@ -178,6 +180,170 @@ def restore_state(
     return {"restored": restored, "skipped": skipped}
 
 
+def _is_safe_regular_file(path: Path, root_resolved: Path) -> bool:
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        path.resolve().relative_to(root_resolved)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _discover_resume_date_dirs(source_dir: Path) -> dict[str, Path]:
+    """Map ``YYYY-MM-DD`` to extracted directory paths across upload-artifact v4 layouts.
+
+    Handles:
+      - ``<source>/data/reports/<date>/...`` or ``<source>/reports/<date>/...``
+      - ``<source>/<date>/...`` (multi-date LCA stripped by upload-artifact)
+      - ``<source>/intel_report_<date>.json`` (single-date LCA stripped)
+      - an extra ``<source>/weekly-insights-<run_id>/...`` wrapper directory
+    """
+    candidates: dict[str, Path] = {}
+    root = source_dir
+    for _ in range(3):
+        if (root / "data" / "reports").is_dir():
+            root = root / "data" / "reports"
+            continue
+        if (root / "reports").is_dir():
+            root = root / "reports"
+            continue
+        # Descend through a single wrapper directory like weekly-insights-12345/
+        entries = [p for p in root.iterdir() if not p.is_symlink()]
+        if len(entries) == 1 and entries[0].is_dir() and not _DATE_DIR_RE.fullmatch(entries[0].name):
+            root = entries[0]
+            continue
+        break
+
+    for entry in sorted(root.iterdir(), key=lambda p: p.name):
+        if entry.is_dir() and not entry.is_symlink() and _DATE_DIR_RE.fullmatch(entry.name):
+            candidates[entry.name] = entry
+
+    if not candidates:
+        for entry in sorted(root.iterdir(), key=lambda p: p.name):
+            if not entry.is_file() or entry.is_symlink():
+                continue
+            m = _REPORT_JSON_RE.match(entry.name) or _PROMPT_MD_RE.match(entry.name)
+            if m:
+                candidates.setdefault(m.group(1), root)
+
+    return candidates
+
+
+def _resume_allowed_files(date_str: str) -> tuple[str, ...]:
+    return (
+        f"intel_report_{date_str}.json",
+        f"intel_report_{date_str}_insights_prompt.md",
+        f"intel_report_{date_str}_changes.md",
+        f"intel_report_{date_str}_anomalies.md",
+        "scan_degrade_reasons.txt",
+        "alerts.json",
+        "window_gaps.md",
+        "radar_scan.log",
+        "radar_scan.retry.log",
+    )
+
+
+def restore_resume_evidence(
+    source_dir: Path,
+    data_dir: Path,
+) -> dict[str, Any]:
+    """Restore allowlisted evidence from a failed run artifact into ``data_dir/reports/``.
+
+    Returns ``{"date": "<YYYY-MM-DD>", "restored": [...], "skipped": [...]}``.
+    Picks the newest date directory containing both ``intel_report_<date>.json``
+    and ``intel_report_<date>_insights_prompt.md`` as the resume target, while
+    also restoring any older ``intel_report_<prev>.json`` so PR review counts
+    can still compare against the previous issue. Never copies ``watermarks.json``.
+    """
+    source_dir = Path(source_dir)
+    data_dir = Path(data_dir)
+    if not source_dir.is_dir():
+        raise ValueError(f"续跑证据目录不存在: {source_dir}")
+
+    root_resolved = source_dir.resolve()
+    date_dirs = _discover_resume_date_dirs(source_dir)
+    if not date_dirs:
+        raise ValueError(f"续跑证据中未找到任何日期报告目录或 intel_report_*.json: {source_dir}")
+
+    target_date = ""
+    target_src: Path | None = None
+    for date_str in sorted(date_dirs.keys(), reverse=True):
+        dpath = date_dirs[date_str]
+        report_p = dpath / f"intel_report_{date_str}.json"
+        prompt_p = dpath / f"intel_report_{date_str}_insights_prompt.md"
+        if (
+            _is_safe_regular_file(report_p, root_resolved)
+            and report_p.stat().st_size > 0
+            and _is_safe_regular_file(prompt_p, root_resolved)
+            and prompt_p.stat().st_size > 0
+        ):
+            target_date = date_str
+            target_src = dpath
+            break
+
+    if not target_date or target_src is None:
+        raise ValueError(
+            "续跑证据缺少必需文件（同时需要非空的 intel_report_<date>.json "
+            "和 intel_report_<date>_insights_prompt.md），无法跳过扫描续跑"
+        )
+
+    restored: list[str] = []
+    skipped: list[str] = []
+    reports_root = data_dir / "reports"
+    target_dest = reports_root / target_date
+    target_dest.mkdir(parents=True, exist_ok=True)
+
+    for fname in _resume_allowed_files(target_date):
+        src = target_src / fname
+        if not src.exists() and not src.is_symlink():
+            continue
+        if _is_safe_regular_file(src, root_resolved):
+            shutil.copy2(src, target_dest / fname)
+            restored.append(f"reports/{target_date}/{fname}")
+        else:
+            skipped.append(f"reports/{target_date}/{fname} (unsafe path)")
+
+    # Restore an existing non-empty draft only if the prior run had no pending
+    # verify failure feedback (e.g. failed later during translation/publish).
+    insights_src = target_src / f"intel_report_{target_date}_insights.md"
+    verify_fb_src = target_src / "verify_feedback.txt"
+    if insights_src.exists() or insights_src.is_symlink():
+        has_verify_failure = _is_safe_regular_file(verify_fb_src, root_resolved) and verify_fb_src.stat().st_size > 0
+        if (
+            not has_verify_failure
+            and _is_safe_regular_file(insights_src, root_resolved)
+            and insights_src.stat().st_size > 0
+        ):
+            shutil.copy2(insights_src, target_dest / insights_src.name)
+            restored.append(f"reports/{target_date}/{insights_src.name}")
+        else:
+            skipped.append(f"reports/{target_date}/{insights_src.name} (skipped unverified/empty draft)")
+
+    recipe_src = target_src / "recipe" / "aggregate_summary.json"
+    if recipe_src.exists() or recipe_src.is_symlink():
+        if _is_safe_regular_file(recipe_src, root_resolved):
+            recipe_dest = target_dest / "recipe"
+            recipe_dest.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(recipe_src, recipe_dest / "aggregate_summary.json")
+            restored.append(f"reports/{target_date}/recipe/aggregate_summary.json")
+        else:
+            skipped.append(f"reports/{target_date}/recipe/aggregate_summary.json (unsafe path)")
+
+    # Also restore older prior report JSON(s) if present in the evidence artifact.
+    for date_str in sorted(date_dirs.keys(), reverse=True):
+        if date_str >= target_date:
+            continue
+        prev_src = date_dirs[date_str] / f"intel_report_{date_str}.json"
+        if _is_safe_regular_file(prev_src, root_resolved) and prev_src.stat().st_size > 0:
+            prev_dest = reports_root / date_str
+            prev_dest.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(prev_src, prev_dest / prev_src.name)
+            restored.append(f"reports/{date_str}/{prev_src.name}")
+
+    return {"date": target_date, "restored": restored, "skipped": skipped}
+
+
 def select_latest_state_run_id(
     artifacts: Sequence[Mapping[str, Any]],
     *,
@@ -295,6 +461,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_restore.add_argument("--data-dir", required=True)
     p_restore.add_argument("--remove-existing-watermarks", action="store_true")
 
+    p_resume = sub.add_parser("restore-resume", help="Restore failed-run evidence artifact and print report date")
+    p_resume.add_argument("--source", required=True)
+    p_resume.add_argument("--data-dir", required=True)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "find-run":
@@ -314,6 +484,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Staged live state: {', '.join(result['staged']) or 'none'}")
         if result["skipped"]:
             print(f"Skipped: {', '.join(result['skipped'])}", file=sys.stderr)
+        return 0
+
+    if args.cmd == "restore-resume":
+        try:
+            result = restore_resume_evidence(Path(args.source), Path(args.data_dir))
+        except ValueError as exc:
+            print(f"✗ {exc}", file=sys.stderr)
+            return 2
+        print(
+            f"Restored resume evidence ({result['date']}): {', '.join(result['restored']) or 'none'}",
+            file=sys.stderr,
+        )
+        if result["skipped"]:
+            print(f"Skipped: {', '.join(result['skipped'])}", file=sys.stderr)
+        print(result["date"])
         return 0
 
     result = restore_state(
