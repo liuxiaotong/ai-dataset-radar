@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import smtplib
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -54,7 +55,17 @@ class AlertManager:
         self.config = config
         alert_cfg = config.get("alerting", {})
         self.enabled = alert_cfg.get("enabled", False)
-        self.channels = alert_cfg.get("channels", [])
+        raw_channels = list(alert_cfg.get("channels") or [])
+        env_channels = os.environ.get("ALERTING_CHANNELS")
+        if env_channels is None:
+            env_channels = os.environ.get("RADAR_ALERT_CHANNELS")
+        if env_channels is not None:
+            cleaned = env_channels.strip()
+            if not cleaned or cleaned.lower() in {"none", "off", "false", "disabled"}:
+                raw_channels = []
+            else:
+                raw_channels = [c.strip() for c in cleaned.split(",") if c.strip()]
+        self.channels = raw_channels
         self.dedup_hours = alert_cfg.get("dedup_hours", 24)
         self.rules = {**DEFAULT_RULES, **alert_cfg.get("rules", {})}
         self.output_dir = Path(config.get("notifications", {}).get(
@@ -65,6 +76,8 @@ class AlertManager:
         self,
         report: dict,
         prev_report: Optional[dict] = None,
+        *,
+        report_date: Optional[str] = None,
     ) -> list[Alert]:
         """Run all rules, deduplicate, dispatch, and save alerts."""
         if not self.enabled:
@@ -79,7 +92,7 @@ class AlertManager:
         alerts = self._deduplicate(alerts)
 
         if alerts:
-            self._save_log(alerts)
+            self._save_log(alerts, report_date=report_date)
             self._dispatch(alerts)
 
         return alerts
@@ -259,11 +272,9 @@ class AlertManager:
             self._send_email(alerts, notif_cfg.get("email", {}))
 
     def _send_webhook(self, alerts: list[Alert], cfg: dict) -> None:
-        url = _expand_env(cfg.get("url", ""))
+        url = _expand_env(cfg.get("url", "")) or _expand_env(os.environ.get("WEBHOOK_URL", ""))
         if not url:
-            url = os.environ.get("WEBHOOK_URL", "")
-        if not url:
-            logger.warning("Webhook URL not configured, skipping webhook alerts")
+            logger.info("Webhook URL not configured, skipping webhook alerts")
             return
 
         payload = {
@@ -280,18 +291,21 @@ class AlertManager:
             logger.warning("Webhook alert failed: %s", e)
 
     def _send_email(self, alerts: list[Alert], cfg: dict) -> None:
-        smtp_server = _expand_env(cfg.get("smtp_server", "")) or os.environ.get("SMTP_SERVER", "")
-        username = _expand_env(cfg.get("username", "")) or os.environ.get("SMTP_USERNAME", "")
-        password = _expand_env(cfg.get("password", "")) or os.environ.get("SMTP_PASSWORD", "")
-        from_addr = _expand_env(cfg.get("from_addr", "")) or os.environ.get("EMAIL_FROM", "")
-        to_addrs = cfg.get("to_addrs", [])
+        smtp_server = _expand_env(cfg.get("smtp_server", "")) or _expand_env(os.environ.get("SMTP_SERVER", ""))
+        username = _expand_env(cfg.get("username", "")) or _expand_env(os.environ.get("SMTP_USERNAME", ""))
+        password = _expand_env(cfg.get("password", "")) or _expand_env(os.environ.get("SMTP_PASSWORD", ""))
+        from_addr = _expand_env(cfg.get("from_addr", "")) or _expand_env(os.environ.get("EMAIL_FROM", ""))
+        raw_to = cfg.get("to_addrs", [])
+        if isinstance(raw_to, str):
+            raw_to = [a.strip() for a in raw_to.split(",")]
+        to_addrs = [addr for addr in (_expand_env(a) for a in (raw_to or [])) if addr]
         if not to_addrs:
-            to_env = os.environ.get("EMAIL_TO", "")
+            to_env = _expand_env(os.environ.get("EMAIL_TO", ""))
             if to_env:
-                to_addrs = [a.strip() for a in to_env.split(",")]
+                to_addrs = [a.strip() for a in to_env.split(",") if a.strip()]
 
         if not all([smtp_server, username, from_addr, to_addrs]):
-            logger.warning("Email not fully configured, skipping email alerts")
+            logger.info("Email not fully configured, skipping email alerts")
             return
 
         body = _format_email_body(alerts)
@@ -313,7 +327,7 @@ class AlertManager:
 
     # ── Save log ─────────────────────────────────────────────
 
-    def _save_log(self, alerts: list[Alert]) -> Path:
+    def _save_log(self, alerts: list[Alert], *, report_date: Optional[str] = None) -> Path:
         """Append alerts to global log and date-specific log."""
         # Global dedup log
         global_log = self.output_dir / "alerts.json"
@@ -333,7 +347,7 @@ class AlertManager:
             json.dump(history, f, ensure_ascii=False, indent=2)
 
         # Date-specific log
-        date_str = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d")
+        date_str = (report_date or "").strip() or datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d")
         date_dir = self.output_dir / "reports" / date_str
         os.makedirs(date_dir, exist_ok=True)
         date_log = date_dir / "alerts.json"
@@ -386,11 +400,17 @@ def _hours_between(ts1: str, ts2: str) -> float:
         return float("inf")
 
 
+_UNEXPANDED_ENV_RE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*")
+
+
 def _expand_env(value: str) -> str:
-    """Expand ${VAR} or $VAR patterns in a string."""
-    if not value:
-        return value
-    return os.path.expandvars(value)
+    """Expand ${VAR} or $VAR patterns; treat unexpanded placeholders as unset."""
+    if not value or not isinstance(value, str):
+        return ""
+    expanded = os.path.expandvars(value).strip()
+    if not expanded or _UNEXPANDED_ENV_RE.search(expanded):
+        return ""
+    return expanded
 
 
 def _format_email_body(alerts: list[Alert]) -> str:

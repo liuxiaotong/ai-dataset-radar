@@ -521,3 +521,61 @@ class TestHelpers:
         assert "INFO" in body
         assert "Critical!" in body
         assert "FYI" in body
+
+    @patch("alerting.requests.post")
+    @patch("alerting.smtplib.SMTP")
+    def test_unexpanded_env_placeholders_are_treated_as_unset(
+        self, mock_smtp, mock_post, base_config, tmp_path, monkeypatch
+    ):
+        for var in ("WEBHOOK_URL", "SMTP_SERVER", "SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_FROM", "EMAIL_TO"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.delenv("ALERTING_CHANNELS", raising=False)
+        monkeypatch.delenv("RADAR_ALERT_CHANNELS", raising=False)
+
+        base_config["notifications"] = {
+            "markdown": {"output_dir": str(tmp_path)},
+            "webhook": {"url": "${WEBHOOK_URL}"},
+            "email": {
+                "smtp_server": "${SMTP_SERVER}",
+                "username": "${SMTP_USERNAME}",
+                "password": "${SMTP_PASSWORD}",
+                "from_addr": "${EMAIL_FROM}",
+                "to_addrs": ["${EMAIL_TO}"],
+            },
+        }
+        base_config["alerting"]["channels"] = ["webhook", "email"]
+
+        mgr = AlertManager(base_config)
+        alerts = [Alert(rule="r", severity="warning", title="t", detail="d")]
+        mgr._dispatch(alerts)
+
+        mock_post.assert_not_called()
+        mock_smtp.assert_not_called()
+
+    @patch("alerting.requests.post")
+    def test_alerting_channels_env_override_disables_dispatch_but_saves_log(
+        self, mock_post, base_config, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("ALERTING_CHANNELS", "")
+        base_config["notifications"] = {
+            "markdown": {"output_dir": str(tmp_path)},
+            "webhook": {"url": "https://hooks.example.com/test"},
+        }
+        base_config["alerting"]["channels"] = ["webhook", "email"]
+
+        mgr = AlertManager(base_config)
+        assert mgr.channels == []
+        report = {
+            "datasets": [],
+            "github_activity": [{"org": "x"}],
+            "papers": [{"t": "p"}],
+            "blog_posts": [{"t": "b"}],
+            "reddit_activity": {"posts": [{"t": "r"}]},
+            "trend_data": {},
+        }
+        alerts = mgr.evaluate(report, report_date="2026-10-17")
+        assert len(alerts) == 1
+        mock_post.assert_not_called()
+        saved = tmp_path / "reports" / "2026-10-17" / "alerts.json"
+        assert saved.is_file()
+        assert json.loads(saved.read_text(encoding="utf-8"))[0]["rule"] == "zero_data_datasets"

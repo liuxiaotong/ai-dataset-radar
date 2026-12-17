@@ -193,3 +193,132 @@ def test_resolve_live_window_cli_and_live_period_not_backfill(tmp_path: Path) ->
     assert saved["data_quality_warnings"] == ["X/Twitter: 0 active accounts"]
     assert saved["summary"]["reddit_count"] == 1
     assert saved["summary"]["hn_count"] == 2
+
+
+def test_resolve_live_window_and_overlap_account_for_open_publish_prs(tmp_path: Path) -> None:
+    issues = [{"week": "W41", "date_start": "2026-12-05", "date_end": "2026-12-12"}]
+    open_w42 = [
+        {
+            "number": 240,
+            "state": "OPEN",
+            "title": "前沿洞察 W42：测试标题",
+            "url": "https://github.com/liuxiaotong/knowlyr-website/pull/240",
+            "body": (
+                "## Summary\n"
+                "- publish Frontier Insights W42 through 2026-12-19 in zh/en\n"
+                "- Live window: 2026-12-12 至 2026-12-19（左闭右开，共 7 天，锚定上一期 W41 的 `date_end`）\n"
+            ),
+        },
+        {
+            "number": 241,
+            "state": "OPEN",
+            "title": "fix(site): unrelated PR",
+            "body": "- Live window: 2026-12-19 至 2026-12-25",
+        },
+        {
+            "number": 239,
+            "state": "CLOSED",
+            "title": "前沿洞察 W49：已关闭",
+            "body": "- Live window: 2026-12-20 至 2026-12-25",
+        },
+    ]
+
+    # W42 still open on 12-26 -> W43 runs 12-19..12-26 instead of 12-12..12-26.
+    resolved = resolve_live_window(issues, "2026-12-26", open_prs=open_w42)
+    assert resolved.start == date(2026, 12, 19)
+    assert resolved.end == date(2026, 12, 26)
+    assert resolved.days == 7
+    assert resolved.anchored is True
+    assert resolved.previous_week == "W42"
+    assert resolved.anchor_source == "open_pr"
+    assert resolved.as_dict()["anchor_source"] == "open_pr"
+    assert resolved.as_dict()["previous_pr_number"] == 240
+
+    # Legacy PR without `Live window:` falls back to `through DATE`.
+    legacy_open = [
+        {
+            "number": 238,
+            "title": "前沿洞察 W42：旧格式",
+            "url": "https://github.com/liuxiaotong/knowlyr-website/pull/238",
+            "body": "- publish Frontier Insights W42 through 2026-12-19 in zh/en",
+        }
+    ]
+    resolved_legacy = resolve_live_window(issues, "2026-12-26", open_prs=legacy_open)
+    assert resolved_legacy.start == date(2026, 12, 19)
+    assert resolved_legacy.end == date(2026, 12, 26)
+    assert resolved_legacy.anchor_source == "open_pr"
+
+    # Older open backfill PR or same-end open PR does not override published W41.
+    older_open = [
+        {
+            "number": 200,
+            "title": "前沿洞察 W33：补扫",
+            "body": "- Window: 2026-10-10 inclusive through 2026-10-17 exclusive.",
+        },
+        {
+            "number": 201,
+            "title": "前沿洞察 W41：同终点",
+            "body": "- Live window: 2026-12-05 至 2026-12-12",
+        },
+    ]
+    resolved_pub = resolve_live_window(issues, "2026-12-19", open_prs=older_open)
+    assert resolved_pub.start == date(2026, 12, 12)
+    assert resolved_pub.anchor_source == "published"
+    assert "anchor_source" not in resolved_pub.as_dict()
+
+    # Running on or before an open PR's end date stops before scanning.
+    with pytest.raises(ValueError, match="未合并发布 PR"):
+        resolve_live_window(issues, "2026-12-19", open_prs=open_w42)
+
+    # Overlap check catches overlap with open PR (both Live window and legacy through DATE).
+    overlapping = WeeklyWindow(date(2026, 12, 12), date(2026, 12, 26))
+    conflicts = find_overlaps(overlapping, issues, open_prs=open_w42)
+    assert len(conflicts) == 1
+    assert conflicts[0]["source"] == "open_pr"
+    assert conflicts[0]["week"] == "W42"
+    assert conflicts[0]["overlap_days"] == 7
+
+    legacy_conflicts = find_overlaps(overlapping, issues, open_prs=legacy_open)
+    assert len(legacy_conflicts) == 1
+    assert legacy_conflicts[0]["source"] == "open_pr"
+    assert legacy_conflicts[0]["window_inferred"] is True
+
+    adjacent = WeeklyWindow(date(2026, 12, 19), date(2026, 12, 26))
+    assert find_overlaps(adjacent, issues, open_prs=open_w42) == []
+
+    # CLI resolve-live --open-prs and check-overlap --open-prs read gh JSON from stdin.
+    root = Path(__file__).resolve().parent.parent
+    issues_file = tmp_path / ".issues.json"
+    issues_file.write_text(json.dumps(issues), encoding="utf-8")
+    cli_res = subprocess.run(
+        [sys.executable, str(root / "src" / "weekly_window.py"), "resolve-live", "--issues", str(issues_file), "--today", "2026-12-26", "--open-prs"],
+        input=json.dumps(open_w42),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_res.returncode == 0, cli_res.stderr
+    assert json.loads(cli_res.stdout)["start"] == "2026-12-19"
+
+    bad_report = tmp_path / "bad.json"
+    bad_report.write_text(json.dumps({"period": {"start": "2026-12-12", "end": "2026-12-26"}}), encoding="utf-8")
+    chk_bad = subprocess.run(
+        [sys.executable, str(root / "src" / "weekly_window.py"), "check-overlap", "--report", str(bad_report), "--issues", str(issues_file), "--open-prs"],
+        input=json.dumps(open_w42),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_bad.returncode == 2
+    assert json.loads(chk_bad.stdout)["conflicts"][0]["source"] == "open_pr"
+
+    ok_report = tmp_path / "ok.json"
+    ok_report.write_text(json.dumps({"period": {"start": "2026-12-19", "end": "2026-12-26"}}), encoding="utf-8")
+    chk_ok = subprocess.run(
+        [sys.executable, str(root / "src" / "weekly_window.py"), "check-overlap", "--report", str(ok_report), "--issues", str(issues_file), "--open-prs"],
+        input=json.dumps(open_w42),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_ok.returncode == 0, chk_ok.stderr

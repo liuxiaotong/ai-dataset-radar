@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Mapping, Sequence
 
 
 @dataclass(frozen=True)
@@ -913,3 +913,282 @@ def format_feedback_prompt(violations: list[Violation]) -> str:
     for idx, v in enumerate(violations, 1):
         lines.append(f"{idx}. {v.format()}")
     return "\n".join(lines)
+
+
+_ISSUE_WEEK_RE = re.compile(r"^W(\d+)$", re.IGNORECASE)
+_URL_IDENT_RE = re.compile(
+    r"(?:huggingface\.co/(?:datasets/)?|github\.com/|modelscope\.cn/datasets/)"
+    r"([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)",
+    re.IGNORECASE,
+)
+_URL_NON_REPO_SEGMENTS = frozenset(
+    {"blob", "tree", "issues", "pull", "releases", "commit", "actions", "wiki", "discussions"}
+)
+
+
+def _extract_all_identifiers_from_text(text: str, known_orgs: set[str]) -> list[str]:
+    """Extract deduplicated ``org/name`` and ``arXiv:YYMM.NNNNN`` identifiers from text."""
+    if not text:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        cleaned = str(raw or "").strip().strip("`").rstrip(".,;:!?）)]】")
+        if not cleaned:
+            return
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            found.append(cleaned)
+
+    for ident in _extract_cited_identifiers(text, known_orgs):
+        _add(ident)
+
+    for m in _URL_IDENT_RE.finditer(text):
+        ident = m.group(1).rstrip(".,;:!?）)]】")
+        parts = ident.split("/", 1)
+        if len(parts) == 2 and parts[1].lower() not in _URL_NON_REPO_SEGMENTS:
+            if _is_candidate_identifier(ident, known_orgs, backticked=True):
+                _add(ident)
+
+    for m in _ARXIV_ID_RE.finditer(text):
+        _add(f"arXiv:{m.group(1)}")
+
+    return found
+
+
+def _collect_known_orgs(report: Mapping[str, Any] | None, extra_known_orgs: Iterable[str] = ()) -> set[str]:
+    orgs = set(_SEED_KNOWN_ORGS)
+    for org in extra_known_orgs:
+        if org:
+            orgs.add(str(org).strip().lower())
+    if isinstance(report, Mapping) and report:
+        try:
+            index = _build_scan_index(dict(report))
+            orgs.update(index.get("known_orgs") or ())
+        except Exception:
+            pass
+    return orgs
+
+
+def load_recent_issues(
+    website_dir: Path,
+    *,
+    limit: int = 3,
+    before_date: str = "",
+    report: Mapping[str, Any] | None = None,
+    extra_known_orgs: Iterable[str] = (),
+) -> list[dict[str, Any]]:
+    """Load the most recent published issues and their context files from ``website_dir``.
+
+    When ``before_date`` (``YYYY-MM-DD``) is provided, only issues with
+    ``date_end < before_date`` are included so a rerun or backfill does not
+    compare against itself or later issues.
+    """
+    if limit <= 0:
+        return []
+    website_dir = Path(website_dir)
+    issues_path = website_dir / "insights" / ".issues.json"
+    if not issues_path.is_file():
+        return []
+    try:
+        raw_issues = json.loads(issues_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(raw_issues, list):
+        return []
+
+    cutoff = _parse_date(before_date) if before_date else None
+    sortable: list[tuple[date, int, int, Mapping[str, Any]]] = []
+    for item in raw_issues:
+        if not isinstance(item, Mapping):
+            continue
+        end_d = _parse_date(item.get("date_end"))
+        if end_d is None:
+            continue
+        if cutoff is not None and end_d >= cutoff:
+            continue
+        week_str = str(item.get("week") or "").strip()
+        m_w = _ISSUE_WEEK_RE.match(week_str)
+        week_num = int(m_w.group(1)) if m_w else -1
+        try:
+            year_num = int(str(item.get("year") or end_d.year))
+        except ValueError:
+            year_num = end_d.year
+        sortable.append((end_d, year_num, week_num, item))
+
+    sortable.sort(key=lambda row: (row[0], row[1], row[2]), reverse=True)
+    known_orgs = _collect_known_orgs(report, extra_known_orgs)
+    contexts_dir = website_dir / "insights" / ".contexts"
+
+    results: list[dict[str, Any]] = []
+    for end_d, year_num, _, item in sortable[:limit]:
+        week = str(item.get("week") or "").strip()
+        year = str(item.get("year") or year_num).strip()
+        ctx: Mapping[str, Any] = {}
+        if year and week:
+            ctx_path = contexts_dir / f"{year}-{week}.json"
+            if ctx_path.is_file():
+                try:
+                    loaded = json.loads(ctx_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, Mapping):
+                        ctx = loaded
+                except (OSError, json.JSONDecodeError):
+                    ctx = {}
+
+        title = str(ctx.get("title") or item.get("title") or "").strip()
+        date_start = str(ctx.get("date_start") or item.get("date_start") or "").strip()
+        date_end = str(ctx.get("date_end") or item.get("date_end") or end_d.isoformat()).strip()
+        tldr = str(ctx.get("tldr") or item.get("tldr") or "").strip()
+
+        findings_out: list[dict[str, str]] = []
+        text_chunks: list[str] = [title, tldr]
+        raw_findings = ctx.get("findings")
+        if isinstance(raw_findings, list) and raw_findings:
+            for f in raw_findings:
+                if not isinstance(f, Mapping):
+                    continue
+                f_title = str(f.get("title") or "").strip()
+                f_prio = str(f.get("priority") or "").strip()
+                if f_title:
+                    findings_out.append({"priority": f_prio, "title": f_title})
+                for key in ("title", "detail", "business_implication", "impact", "significance", "summary"):
+                    val = f.get(key)
+                    if isinstance(val, str) and val.strip():
+                        text_chunks.append(val)
+        else:
+            for fp in item.get("findings_p0") or []:
+                fp_str = str(fp or "").strip()
+                if fp_str:
+                    findings_out.append({"priority": "P0", "title": fp_str})
+                    text_chunks.append(fp_str)
+
+        for demand in ctx.get("demands") or []:
+            if isinstance(demand, Mapping):
+                for key in ("type", "signals"):
+                    val = demand.get(key)
+                    if isinstance(val, str) and val.strip():
+                        text_chunks.append(val)
+        for mover in ctx.get("movers") or []:
+            if isinstance(mover, Mapping):
+                for key in ("id", "name", "dataset"):
+                    val = mover.get(key)
+                    if isinstance(val, str) and val.strip():
+                        text_chunks.append(f"`{val.strip()}`" if "/" in val else val)
+        for recipe in ctx.get("recipes") or []:
+            if isinstance(recipe, Mapping):
+                for key in ("id", "name", "dataset_id", "title"):
+                    val = recipe.get(key)
+                    if isinstance(val, str) and val.strip():
+                        text_chunks.append(f"`{val.strip()}`" if "/" in val else val)
+
+        identifiers = _extract_all_identifiers_from_text("\n".join(text_chunks), known_orgs)
+        results.append(
+            {
+                "year": year,
+                "week": week,
+                "date_start": date_start,
+                "date_end": date_end,
+                "title": title,
+                "tldr": tldr,
+                "findings": findings_out,
+                "identifiers": identifiers,
+            }
+        )
+    return results
+
+
+def format_recent_issues_prompt(
+    recent_issues: Sequence[Mapping[str, Any]],
+    *,
+    max_identifiers: int = 40,
+    max_tldr_chars: int = 260,
+) -> str:
+    """Format recent published issues as a compact Markdown section for the writing prompt."""
+    if not recent_issues:
+        return ""
+    lines = [
+        f"## 近 {len(recent_issues)} 期已报道内容（避免重复参考，非本期新发现素材）",
+        "",
+        "以下为最近已发布周刊的标题、要点与主要标识。重复条目只有在有新版本或新数据时才进重点，"
+        "并注明延续自哪一期（例如「延续自 W41」）；若无实质性新进展，不要重复作为标题或主要发现。"
+        "不要仅凭本节内容引用未出现在本期扫描数据中的标识。",
+    ]
+    for issue in recent_issues:
+        year = str(issue.get("year") or "").strip()
+        week = str(issue.get("week") or "").strip()
+        label = f"{year}-{week}" if year and week else (week or year or "往期")
+        ds = str(issue.get("date_start") or "").strip()
+        de = str(issue.get("date_end") or "").strip()
+        span = f"（{ds} 至 {de}）" if ds and de else (f"（截至 {de}）" if de else "")
+        title = str(issue.get("title") or "").strip()
+        lines.append("")
+        lines.append(f"### {label}{span}：{title}" if title else f"### {label}{span}")
+        tldr = str(issue.get("tldr") or "").strip()
+        if tldr:
+            if len(tldr) > max_tldr_chars:
+                tldr = tldr[: max_tldr_chars - 1].rstrip() + "…"
+            lines.append(f"- 摘要：{tldr}")
+        findings = issue.get("findings") or []
+        if findings:
+            lines.append("- 关键要点：")
+            for f in findings:
+                if isinstance(f, Mapping):
+                    prio = f"[{f['priority']}] " if f.get("priority") else ""
+                    ft = str(f.get("title") or "").strip()
+                    if ft:
+                        lines.append(f"  - {prio}{ft}")
+        idents = [str(i).strip() for i in (issue.get("identifiers") or []) if str(i).strip()]
+        if idents:
+            shown = idents[:max_identifiers]
+            suffix = f" 等共 {len(idents)} 个" if len(idents) > max_identifiers else ""
+            lines.append(f"- 已报道标识：{', '.join(f'`{i}`' for i in shown)}{suffix}")
+    return "\n".join(lines) + "\n"
+
+
+def find_duplicate_identifier_warnings(
+    insights_text: str,
+    recent_issues: Sequence[Mapping[str, Any]],
+    *,
+    report: Mapping[str, Any] | None = None,
+) -> list[Violation]:
+    """Return non-blocking warnings for identifiers already covered in recent issues."""
+    text = str(insights_text or "")
+    if not text.strip() or not recent_issues:
+        return []
+
+    seen_by_issue: dict[str, list[str]] = {}
+    for issue in recent_issues:
+        if not isinstance(issue, Mapping):
+            continue
+        week = str(issue.get("week") or "").strip() or "往期"
+        for ident in issue.get("identifiers") or []:
+            key = str(ident or "").strip().lower()
+            if not key:
+                continue
+            weeks = seen_by_issue.setdefault(key, [])
+            if week not in weeks:
+                weeks.append(week)
+    if not seen_by_issue:
+        return []
+
+    known_orgs = _collect_known_orgs(report)
+    cited = _extract_all_identifiers_from_text(text, known_orgs)
+    warnings: list[Violation] = []
+    for ident in cited:
+        weeks = seen_by_issue.get(ident.lower())
+        if not weeks:
+            continue
+        week_label = "、".join(weeks)
+        warnings.append(
+            Violation(
+                "DUPLICATE_RECENT_IDENTIFIER",
+                (
+                    f"标识 `{ident}` 已在近期周刊（{week_label}）报道过，"
+                    "请确认本期有新版本或新数据，并在正文注明延续自哪一期"
+                ),
+                excerpt=ident,
+            )
+        )
+    return warnings

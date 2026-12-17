@@ -136,7 +136,11 @@ def _openai_chat_completion(
             raw = response.read()
             body = raw.decode("utf-8", errors="replace")
             print(f"  ⚠ HTTP {response.status_code} body: {body[:500]}", file=sys.stderr)
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                exc.response_body = body
+                raise
         return _consume_chat_sse(response.iter_lines())
 
 
@@ -189,22 +193,133 @@ def detect_api_config():
 
 
 _OVERLOAD_STATUSES = {429, 502, 503, 504}
-_NON_RETRYABLE_STATUSES = {400, 401, 403, 404}
+_NON_RETRYABLE_STATUSES = {400, 401, 404}
+_TRANSIENT_BACKOFF_SECONDS = (30.0, 60.0, 120.0)
+_TIMEOUT_EXC_NAMES = frozenset(
+    {"ReadTimeout", "ConnectTimeout", "WriteTimeout", "PoolTimeout", "TimeoutException"}
+)
+_CONNECTION_EXC_NAMES = frozenset(
+    {
+        "ConnectError",
+        "NetworkError",
+        "RemoteProtocolError",
+        "ReadError",
+        "WriteError",
+        "ProxyError",
+        "CloseError",
+    }
+)
+_RETRY_REASON_LABELS = {
+    "overload": "接口过载或网关错误",
+    "empty_stream": "暂时性错误（空流）",
+    "timeout": "暂时性错误（读超时）",
+    "connection": "暂时性错误（连接错误）",
+    "empty_403": "暂时性错误（空响应 403）",
+}
+
+
+def _response_body_text(exc: BaseException) -> str | None:
+    """Best-effort decode of an HTTP error response body, or None if unavailable."""
+    attached = getattr(exc, "response_body", None)
+    if isinstance(attached, str):
+        return attached
+    if isinstance(attached, bytes):
+        return attached.decode("utf-8", errors="replace")
+    resp = getattr(exc, "response", None)
+    if resp is None:
+        return None
+    for attr in ("text", "content"):
+        try:
+            val = getattr(resp, attr, None)
+        except Exception:
+            continue
+        if isinstance(val, str):
+            return val
+        if isinstance(val, bytes):
+            return val.decode("utf-8", errors="replace")
+    reader = getattr(resp, "read", None)
+    if callable(reader):
+        try:
+            val = reader()
+        except Exception:
+            return None
+        if isinstance(val, str):
+            return val
+        if isinstance(val, bytes):
+            return val.decode("utf-8", errors="replace")
+    return None
+
+
+def _classify_insight_error(exc: BaseException) -> str:
+    """Classify an insight-model error into retry behavior categories."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in _NON_RETRYABLE_STATUSES:
+        return "non_retryable"
+    if status == 403:
+        body = _response_body_text(exc)
+        if body is not None and not body.strip():
+            return "empty_403"
+        return "non_retryable"
+
+    text = str(exc).lower()
+    if status is None and any(
+        token in text
+        for token in (
+            "invalid_api_key",
+            "authentication_error",
+            "authentication failed",
+            "model_not_found",
+            "permission_denied",
+            "unauthorized",
+        )
+    ):
+        return "non_retryable"
+
+    if status in _OVERLOAD_STATUSES or any(
+        token in text
+        for token in ("overloaded", "bad gateway", "rate limit", "too many requests", "502", "503", "504", "429")
+    ):
+        return "overload"
+
+    if any(
+        token in text
+        for token in ("returned no content", "returned no choices", "empty response")
+    ):
+        return "empty_stream"
+
+    mro_names = {cls.__name__ for cls in type(exc).__mro__}
+    if isinstance(exc, TimeoutError) or (mro_names & _TIMEOUT_EXC_NAMES) or any(
+        token in text for token in ("timed out", "read timeout", "connect timeout", "readtimeout")
+    ):
+        return "timeout"
+
+    if isinstance(exc, ConnectionError) or (mro_names & _CONNECTION_EXC_NAMES) or any(
+        token in text
+        for token in (
+            "connection reset",
+            "connection refused",
+            "connection aborted",
+            "connection error",
+            "server disconnected",
+            "remote protocol error",
+        )
+    ):
+        return "connection"
+
+    return "other"
 
 
 def _insight_retry_wait(exc: BaseException, attempt: int, max_attempts: int) -> float | None:
     """Seconds to wait before another insight call, or None when retries are exhausted."""
     if attempt >= max_attempts - 1:
         return None
-    status = getattr(getattr(exc, "response", None), "status_code", None)
-    if status in _NON_RETRYABLE_STATUSES:
+    kind = _classify_insight_error(exc)
+    if kind == "non_retryable":
         return None
-    text = str(exc).lower()
-    overloaded = status in _OVERLOAD_STATUSES or any(
-        token in text for token in ("overloaded", "bad gateway", "502", "503", "504", "429")
-    )
-    if overloaded:
+    if kind == "overload":
         return float(20 * (attempt + 1))
+    if kind in {"empty_stream", "timeout", "connection", "empty_403"}:
+        return _TRANSIENT_BACKOFF_SECONDS[min(attempt, len(_TRANSIENT_BACKOFF_SECONDS) - 1)]
     if attempt == 0:
         return 0.0
     return None
@@ -279,8 +394,10 @@ def invoke_insights_model(
                     )
                     break
                 if wait:
+                    kind = _classify_insight_error(e)
+                    label = _RETRY_REASON_LABELS.get(kind, "暂时性错误")
                     print(
-                        f"  ⚠ 接口过载或网关错误，{wait:.0f}s 后重试 ({attempt + 1}/{route_attempts - 1})...",
+                        f"  ⚠ {label}（{safe_err}），{wait:.0f}s 后重试 ({attempt + 1}/{route_attempts - 1})...",
                         file=sys.stderr,
                         flush=True,
                     )
@@ -309,6 +426,17 @@ def main():
         default=None,
         help="确定性核对失败后的报错反馈文件；提供时将附上上一版草稿与错误列表重试修正",
     )
+    parser.add_argument(
+        "--website-dir",
+        default=None,
+        help="官网目录（可选）；提供时读取 .issues.json 与近 3 期 contexts 作为避免重复参考",
+    )
+    parser.add_argument(
+        "--recent-issues-limit",
+        type=int,
+        default=3,
+        help="注入写稿提示的最近已发布期数（默认 3）",
+    )
     args = parser.parse_args()
 
     radar_dir = Path(args.radar_dir)
@@ -333,11 +461,15 @@ def main():
     # ── 3. 构建 user message ──
     user_parts = []
     report_json = reports_dir / f"intel_report_{args.date}.json"
+    report_data = {}
     if report_json.exists():
         try:
-            period = json.loads(report_json.read_text(encoding="utf-8")).get("period") or {}
+            loaded_report = json.loads(report_json.read_text(encoding="utf-8"))
+            if isinstance(loaded_report, dict):
+                report_data = loaded_report
         except (OSError, json.JSONDecodeError):
-            period = {}
+            report_data = {}
+        period = report_data.get("period") or {}
         if period.get("start") and period.get("end"):
             if period.get("backfill"):
                 user_parts.append(
@@ -351,6 +483,23 @@ def main():
                     "标题与 P0 头条须以本期窗口内发生的新发布或新进展为准，"
                     "不要把创建日期早于窗口的历史条目首发日期写成头条。\n\n"
                 )
+
+    if args.website_dir and args.recent_issues_limit > 0:
+        src_dir = Path(__file__).resolve().parent / "src"
+        if str(src_dir) not in sys.path:
+            sys.path.insert(0, str(src_dir))
+        from insights_verifier import format_recent_issues_prompt, load_recent_issues
+
+        recent_issues = load_recent_issues(
+            Path(args.website_dir),
+            limit=args.recent_issues_limit,
+            before_date=args.date,
+            report=report_data or None,
+        )
+        recent_md = format_recent_issues_prompt(recent_issues)
+        if recent_md:
+            user_parts.append(recent_md + "\n")
+
     user_parts.append(f"## 扫描数据（{args.date}）\n\n")
     user_parts.append(prompt_file.read_text(encoding="utf-8"))
 

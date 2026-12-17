@@ -2517,7 +2517,7 @@ async def async_main(args):
                 if prev_path:
                     with open(prev_path, "r", encoding="utf-8") as f:
                         prev_report = json.load(f)
-                alerts = alert_mgr.evaluate(all_data, prev_report)
+                alerts = alert_mgr.evaluate(all_data, prev_report, report_date=date_str)
                 if alerts:
                     logger.info("  ✓ Triggered %d alert(s)", len(alerts))
             except Exception as e:
@@ -3239,7 +3239,7 @@ async def run_intel_scan(
                 if prev_path:
                     with open(prev_path, "r", encoding="utf-8") as f:
                         prev_report = json.load(f)
-                alerts = alert_mgr.evaluate(all_data, prev_report)
+                alerts = alert_mgr.evaluate(all_data, prev_report, report_date=date_str)
                 if alerts:
                     logger.info("Triggered %d alert(s)", len(alerts))
             except Exception as e:

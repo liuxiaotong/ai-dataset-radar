@@ -26,6 +26,11 @@ on:
         required: false
         default: "0"
         type: string
+      resume_run_id:
+        description: "Resume from a failed weekly-insights run ID (downloads evidence artifact and runs --skip-scan; does not update weekly-insights-state)"
+        required: false
+        default: ""
+        type: string
 
 concurrency:
   group: weekly-insights
@@ -53,6 +58,8 @@ jobs:
       RADAR_DIR: ${{ github.workspace }}
       WEBSITE_DIR: ${{ github.workspace }}/website
       WEBSITE_REPO: liuxiaotong/knowlyr-website
+      # Disable webhook/email alert dispatch in CI; alerts are written into the PR body.
+      ALERTING_CHANNELS: ""
 
     steps:
       - name: Check out radar
@@ -64,13 +71,32 @@ jobs:
         env:
           INPUT_WINDOW_START: ${{ inputs.window_start }}
           INPUT_WINDOW_END: ${{ inputs.window_end }}
+          INPUT_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
         run: |
           set -euo pipefail
-          if [[ -z "${INPUT_WINDOW_START}" && -z "${INPUT_WINDOW_END}" ]]; then
+          resume_id="${INPUT_RESUME_RUN_ID//[[:space:]]/}"
+          if [[ -n "${resume_id}" ]]; then
+            if [[ ! "${resume_id}" =~ ^[0-9]+$ ]]; then
+              echo "::error::resume_run_id must be a numeric workflow run ID, got: ${resume_id}"
+              exit 1
+            fi
+            if [[ -n "${INPUT_WINDOW_START}" || -n "${INPUT_WINDOW_END}" ]]; then
+              echo "::error::resume_run_id cannot be combined with window_start/window_end."
+              exit 1
+            fi
+            echo "is_live=false" >> "$GITHUB_OUTPUT"
+            echo "is_resume=true" >> "$GITHUB_OUTPUT"
+            echo "resume_run_id=${resume_id}" >> "$GITHUB_OUTPUT"
+            echo "Run mode: resume (from run ${resume_id}; not live, will not update weekly-insights-state)"
+          elif [[ -z "${INPUT_WINDOW_START}" && -z "${INPUT_WINDOW_END}" ]]; then
             echo "is_live=true" >> "$GITHUB_OUTPUT"
+            echo "is_resume=false" >> "$GITHUB_OUTPUT"
+            echo "resume_run_id=" >> "$GITHUB_OUTPUT"
             echo "Run mode: live"
           else
             echo "is_live=false" >> "$GITHUB_OUTPUT"
+            echo "is_resume=false" >> "$GITHUB_OUTPUT"
+            echo "resume_run_id=" >> "$GITHUB_OUTPUT"
             echo "Run mode: backfill (${INPUT_WINDOW_START} .. ${INPUT_WINDOW_END})"
           fi
 
@@ -113,7 +139,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/weekly-venv"
           "$RUNNER_TEMP/weekly-venv/bin/pip" install --upgrade pip
           "$RUNNER_TEMP/weekly-venv/bin/pip" install -r requirements.txt
-          "$RUNNER_TEMP/weekly-venv/bin/pip" install jinja2 mistune bleach tinycss2 pillow "qrcode[pil]"
+          "$RUNNER_TEMP/weekly-venv/bin/pip" install jinja2 mistune bleach tinycss2 pillow "qrcode[pil]" pytest
           "$RUNNER_TEMP/weekly-venv/bin/python" -m playwright install --with-deps chromium
 
       - name: Find previous live scan state
@@ -170,6 +196,27 @@ jobs:
           fi
           rm -f "${RADAR_DIR}/data/watermarks.json"
 
+      - name: Download resume evidence artifact
+        if: steps.run_mode.outputs.is_resume == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: weekly-insights-${{ steps.run_mode.outputs.resume_run_id }}
+          run-id: ${{ steps.run_mode.outputs.resume_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/weekly-resume-in
+
+      - name: Restore resume evidence
+        id: restore_resume
+        if: steps.run_mode.outputs.is_resume == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          resume_date="$(python3 src/weekly_state.py restore-resume \
+            --source "${RUNNER_TEMP}/weekly-resume-in" \
+            --data-dir "${RADAR_DIR}/data")"
+          echo "resume_date=${resume_date}" >> "$GITHUB_OUTPUT"
+          echo "Restored resume evidence for ${resume_date} from run ${{ steps.run_mode.outputs.resume_run_id }}."
+
       - name: Generate and open the website PR
         env:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
@@ -177,17 +224,22 @@ jobs:
           FEISHU_KAI_RECEIVE_ID: ${{ secrets.FEISHU_KAI_RECEIVE_ID }}
           FEISHU_KAI_RECEIVE_ID_TYPE: ${{ secrets.FEISHU_KAI_RECEIVE_ID_TYPE }}
         run: |
-          args=(--no-auto-merge)
-          if [[ "${{ inputs.with_recipe || 'false' }}" == "true" ]]; then
-            args+=(--with-recipe)
-          fi
-          if [[ -n "${{ inputs.window_start }}" && -n "${{ inputs.window_end }}" ]]; then
-            args+=(--window-start="${{ inputs.window_start }}" --window-end="${{ inputs.window_end }}")
+          set -euo pipefail
+          if [[ "${{ steps.run_mode.outputs.is_resume }}" == "true" ]]; then
+            args=("${{ steps.restore_resume.outputs.resume_date }}" --skip-scan --no-auto-merge)
+          else
+            args=(--no-auto-merge)
+            if [[ "${{ inputs.with_recipe || 'false' }}" == "true" ]]; then
+              args+=(--with-recipe)
+            fi
+            if [[ -n "${{ inputs.window_start }}" && -n "${{ inputs.window_end }}" ]]; then
+              args+=(--window-start="${{ inputs.window_start }}" --window-end="${{ inputs.window_end }}")
+            fi
           fi
           if [[ -n "${{ inputs.week_offset }}" ]]; then
             args+=(--week-offset="${{ inputs.week_offset }}")
           fi
-          bash run_weekly.sh "${args[@]}"
+          bash run_weekly.sh "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/weekly-run.log"
 
       - name: Stage live scan state for next run
         if: success() && steps.run_mode.outputs.is_live == 'true'
@@ -218,7 +270,24 @@ jobs:
             data/reports/**/radar_scan.log
             data/reports/**/radar_scan.retry.log
             data/reports/**/insights_analysis.log
+            data/reports/**/insights_analysis.retry.log
+            data/reports/**/verify_insights.log
+            data/reports/**/verify_insights.retry.log
+            data/reports/**/verify_feedback.txt
+            data/reports/**/verify_initial_feedback.txt
+            data/reports/**/verify_duplicate_warnings.txt
+            data/reports/**/translate_en.log
+            data/reports/**/scan_degrade_reasons.txt
+            data/reports/**/alerts.json
+            data/reports/**/intel_report_*.json
+            data/reports/**/intel_report_*_insights_prompt.md
+            data/reports/**/intel_report_*_changes.md
+            data/reports/**/intel_report_*_anomalies.md
             data/reports/**/intel_report_*_insights.md
+            data/reports/**/window_gaps.md
+            data/reports/**/pr_review_summary.json
+            data/reports/**/website_pytest.log
+            data/reports/**/recipe/aggregate_summary.json
 
       # insights-pr-watch only looks at open website PRs. A run that dies
       # during generation never opens one, so reuse the same private Feishu
@@ -236,7 +305,8 @@ jobs:
             failure \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             --run-id "${{ github.run_id }}" \
-            --workflow-name "${{ github.workflow }}"
+            --workflow-name "${{ github.workflow }}" \
+            --log-file "${RUNNER_TEMP}/weekly-run.log"
           rc=$?
           set -e
           if [ "$rc" -ne 0 ]; then

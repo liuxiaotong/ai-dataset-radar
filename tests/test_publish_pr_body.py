@@ -278,14 +278,16 @@ if not is_live:
 
     # Stub analyze_insights.py and verify_insights.py (fail first verify, pass second).
     (radar_dir / "analyze_insights.py").write_text(
-        """import argparse
+        f"""import argparse, json
 from pathlib import Path
 p = argparse.ArgumentParser()
 p.add_argument('--date', required=True)
 p.add_argument('--radar-dir', required=True)
+p.add_argument('--website-dir', default=None)
 p.add_argument('--feedback-file', default=None)
 a = p.parse_args()
-out = Path(a.radar_dir) / 'data/reports' / a.date / f'intel_report_{a.date}_insights.md'
+Path({str(capture_dir / 'analyze_args.json')!r}).write_text(json.dumps(vars(a)), encoding='utf-8')
+out = Path(a.radar_dir) / 'data/reports' / a.date / f'intel_report_{{a.date}}_insights.md'
 out.write_text('### 1. 关键发现\\n\\n#### 1.1 测试发现 [P0]\\n\\n- **详情**：测试。\\n', encoding='utf-8')
 print('  ✓ 洞察分析完成（Codex route (https://sentinel.knowlyr.com/v1) / gpt-6.1-sol）→ out')
 """,
@@ -297,7 +299,9 @@ from pathlib import Path
 p = argparse.ArgumentParser()
 p.add_argument('--date', required=True)
 p.add_argument('--radar-dir', required=True)
+p.add_argument('--website-dir', default=None)
 p.add_argument('--feedback-out', required=True)
+p.add_argument('--warnings-out', default=None)
 a = p.parse_args()
 marker = Path(a.radar_dir) / 'data/reports' / a.date / '.verify_once'
 fb = Path(a.feedback_out)
@@ -307,6 +311,9 @@ if not marker.exists():
     raise SystemExit(1)
 if fb.exists():
     fb.unlink()
+dup_seed = Path(a.radar_dir) / '.seed_dup_warning'
+if a.warnings_out and dup_seed.exists():
+    Path(a.warnings_out).write_text(dup_seed.read_text(encoding='utf-8'), encoding='utf-8')
 raise SystemExit(0)
 """,
         encoding="utf-8",
@@ -393,6 +400,8 @@ if 'llms' in sys.argv:
 """,
         encoding="utf-8",
     )
+    (website_dir / "tests").mkdir()
+    (website_dir / "tests" / "test_smoke.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(website_dir), "add", "."], check=True)
     subprocess.run(["git", "-C", str(website_dir), "commit", "-m", "init"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(website_dir), "push", "-u", "origin", "main"], check=True, capture_output=True)
@@ -525,3 +534,295 @@ def test_run_weekly_sh_end_to_end_live_anchored_and_backfill_stubbed(tmp_path: P
     assert "--live-window" not in bf_scan_args
     assert "Backfilled retroactively" in (bf_cap / "commit_msg.txt").read_text(encoding="utf-8")
     assert "Backfilled retroactively" in (bf_cap / "pr_body.md").read_text(encoding="utf-8")
+
+
+def test_known_degraded_sources_prev_counts_drops_alerts_pytest_and_duplicates(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        "publish_review:\n"
+        "  known_degraded_sources:\n"
+        "    - gh_trending\n"
+        "    - semantic_scholar\n"
+        "    - x\n"
+        "    - reddit\n",
+        encoding="utf-8",
+    )
+
+    # First run (no previous report): only known degraded sources -> NOT needs_attention.
+    r1 = tmp_path / "run1" / "2026-12-19"
+    _write_sample_report(
+        r1,
+        "2026-12-19",
+        period={"days": 7, "start": "2026-12-12", "end": "2026-12-19"},
+        warnings=[
+            "X/Twitter: 0 active accounts (check RSSHub/API connectivity)",
+            "Reddit: 0 relevant posts (check subreddit config or Reddit API)",
+        ],
+    )
+    (r1 / "alerts.json").write_text(
+        json.dumps(
+            [
+                {"rule": "zero_data_reddit", "severity": "critical", "title": "Reddit: 0 posts"},
+                {"rule": "change_dataset_removed", "severity": "warning", "title": "Dataset removed: org/old"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    pytest_ok_log = r1 / "website_pytest.log"
+    pytest_ok_log.write_text("....\n4 passed in 0.25s\n", encoding="utf-8")
+
+    body1, sum1 = build_pr_review_artifacts(
+        week="W42",
+        report_date="2026-12-19",
+        reports_dir=r1,
+        degrade_reasons=[
+            "--no-gh-trending ← HTTP 404",
+            "--no-semantic-scholar ← HTTP 429",
+            "--no-x ← RSSHub 不可用",
+        ],
+        verify_retried=False,
+        config_path=cfg_path,
+        website_pytest_status="passed",
+        website_pytest_log=pytest_ok_log,
+        website_pytest_exit=0,
+        duplicate_warnings=["[DUPLICATE_RECENT_IDENTIFIER] 标识 `allenai/x` 已在 W41 报道过"],
+    )
+    assert sum1["needs_attention"] is False
+    assert sum1["prev_counts"] is None
+    assert sum1["source_drops"] == []
+    assert "已知长期降级" in body1
+    assert "**数据质量警告**：无" in body1
+    assert "Dataset removed: org/old" in body1
+    assert "官网 CI 预检**：通过（4 passed in 0.25s）" in body1
+    assert "近 3 期重复标识提醒**：1 项（不阻断发刊）" in body1
+    assert "| 来源 | 条数 |" in body1
+
+    # Second run WITH previous report:
+    # - github_repos drops 100 -> 50 (exactly 50%, NOT over half) -> no drop
+    # - semantic_scholar drops 8 -> 0 (known degraded) -> no drop
+    # - kaggle 0 -> 0 -> no drop
+    # - papers drops 20 -> 9 (55% > 50%) -> drop!
+    # - hn drops 14 -> 0 (non-zero to zero) -> drop!
+    base2 = tmp_path / "run2"
+    prev_dir = base2 / "2026-12-12"
+    curr_dir = base2 / "2026-12-19"
+    prev_dir.mkdir(parents=True)
+    curr_dir.mkdir(parents=True)
+    (prev_dir / "intel_report_2026-12-12.json").write_text(
+        json.dumps(
+            {
+                "period": {"days": 7, "start": "2026-12-05", "end": "2026-12-12"},
+                "summary": {
+                    "total_datasets": 100,
+                    "total_papers": 20,
+                    "total_blog_posts": 50,
+                    "total_github_repos": 100,
+                    "hn_count": 14,
+                    "kaggle_count": 0,
+                    "semantic_scholar_count": 8,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (curr_dir / "intel_report_2026-12-19.json").write_text(
+        json.dumps(
+            {
+                "period": {"days": 7, "start": "2026-12-12", "end": "2026-12-19"},
+                "summary": {
+                    "total_datasets": 100,
+                    "total_papers": 9,
+                    "total_blog_posts": 50,
+                    "total_github_repos": 50,
+                    "hn_count": 0,
+                    "kaggle_count": 0,
+                    "semantic_scholar_count": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    pytest_fail_log = curr_dir / "website_pytest.log"
+    pytest_fail_log.write_text(
+        "FF\nFAILED tests/test_site_quality.py::TestDataIntegrity::test_llms - assert False\n"
+        "1 failed, 10 passed in 1.10s\n",
+        encoding="utf-8",
+    )
+    body2, sum2 = build_pr_review_artifacts(
+        week="W42",
+        report_date="2026-12-19",
+        reports_dir=curr_dir,
+        verify_retried=False,
+        config_path=cfg_path,
+        website_pytest_status="failed",
+        website_pytest_log=pytest_fail_log,
+        website_pytest_exit=1,
+    )
+    assert sum2["needs_attention"] is True
+    drop_sources = {d["source"]: d["kind"] for d in sum2["source_drops"]}
+    assert drop_sources == {"papers": "dropped_over_half", "hn": "dropped_to_zero"}
+    assert "上期（2026-12-12）" in body2
+    assert "官网 CI 预检失败" in body2
+    assert "tests/test_site_quality.py::TestDataIntegrity::test_llms" in body2
+
+    # Exactly 50% drop with passing pytest stays green (needs_attention=False).
+    curr_data = json.loads((curr_dir / "intel_report_2026-12-19.json").read_text(encoding="utf-8"))
+    curr_data["summary"]["total_papers"] = 10
+    curr_data["summary"]["hn_count"] = 7
+    (curr_dir / "intel_report_2026-12-19.json").write_text(json.dumps(curr_data), encoding="utf-8")
+    _, sum3 = build_pr_review_artifacts(
+        week="W42",
+        report_date="2026-12-19",
+        reports_dir=curr_dir,
+        verify_retried=False,
+        config_path=cfg_path,
+    )
+    assert sum3["source_drops"] == []
+    assert sum3["needs_attention"] is False
+
+
+def test_run_weekly_sh_open_pr_anchor_pytest_failure_and_resume(tmp_path: Path) -> None:
+    today = date.today()
+    w41_start = (today - timedelta(days=21)).isoformat()
+    w41_end = (today - timedelta(days=14)).isoformat()
+    w42_end = (today - timedelta(days=7)).isoformat()
+
+    # 1. Open PR W42 anchors W43 to [w42_end, today); failing website pytest still opens PR.
+    env_paths = _setup_stubbed_weekly_env(tmp_path / "openpr", prev_date_start=w41_start, prev_date_end=w41_end)
+    w_dir = env_paths["website_dir"]
+    (w_dir / "tests" / "test_smoke.py").write_text("def test_boom():\n    assert 1 == 2\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(w_dir), "add", "tests/test_smoke.py"], check=True)
+    subprocess.run(["git", "-C", str(w_dir), "commit", "-m", "break test"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(w_dir), "push", "origin", "main"], check=True, capture_output=True)
+
+    open_prs = [
+        {
+            "number": 240,
+            "state": "OPEN",
+            "title": "前沿洞察 W42：尚未合并",
+            "url": "https://github.com/liuxiaotong/knowlyr-website/pull/240",
+            "body": f"- publish Frontier Insights W42 through {w42_end} in zh/en\n- Live window: {w41_end} 至 {w42_end}",
+            "createdAt": f"{w42_end}T02:20:00Z",
+        }
+    ]
+    open_prs_file = tmp_path / "open_prs.json"
+    open_prs_file.write_text(json.dumps(open_prs, ensure_ascii=False), encoding="utf-8")
+    cap = env_paths["capture_dir"]
+    _make_executable(
+        env_paths["bin_dir"] / "gh",
+        f"""#!/bin/bash
+set -euo pipefail
+if [[ "$1 $2" == "pr list" ]]; then
+  cat "{open_prs_file}"
+  exit 0
+fi
+if [[ "$1 $2" == "pr create" ]]; then
+  shift 2
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --body) printf '%s' "$2" > "{cap}/pr_body.md"; shift 2 ;;
+      --title) printf '%s' "$2" > "{cap}/pr_title.txt"; shift 2 ;;
+      *) shift 2 ;;
+    esac
+  done
+  echo "https://github.com/liuxiaotong/knowlyr-website/pull/1001"
+  exit 0
+fi
+exit 99
+""",
+    )
+    (env_paths["radar_dir"] / ".seed_dup_warning").write_text(
+        "[DUPLICATE_RECENT_IDENTIFIER] 标识 `allenai/x` 已在 W41 报道过\n", encoding="utf-8"
+    )
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{env_paths['bin_dir']}:{env.get('PATH', '')}",
+            "RADAR_DIR": str(env_paths["radar_dir"]),
+            "WEBSITE_DIR": str(w_dir),
+            "VENV": str(env_paths["venv_dir"]),
+            "PYTHON_BRIEF": sys.executable,
+            "GH_TOKEN": "stub-token",
+            "GITHUB_TOKEN": "stub-token",
+        }
+    )
+    proc = subprocess.run(
+        ["bash", str(env_paths["radar_dir"] / "run_weekly.sh"), "--no-auto-merge"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+    scan_args = json.loads((cap / "scan_args.json").read_text(encoding="utf-8"))
+    assert scan_args[scan_args.index("--window-start") + 1] == w42_end
+    assert scan_args[scan_args.index("--window-end") + 1] == today.isoformat()
+    assert "W43" in (cap / "pr_title.txt").read_text(encoding="utf-8")
+    analyze_args = json.loads((cap / "analyze_args.json").read_text(encoding="utf-8"))
+    assert analyze_args["website_dir"] == str(w_dir)
+
+    pr_body = (cap / "pr_body.md").read_text(encoding="utf-8")
+    assert f"Live window: {w42_end} 至 {today.isoformat()}" in pr_body
+    assert "锚定未合并 PR W42" in pr_body
+    assert "官网 CI 预检失败" in pr_body
+    assert "tests/test_smoke.py::test_boom" in pr_body
+    assert "allenai/x" in pr_body
+
+    feishu_card = json.loads((cap / "feishu_card.json").read_text(encoding="utf-8"))
+    assert feishu_card["header"]["template"] == "orange"
+    card_text = feishu_card["elements"][0]["text"]["content"]
+    assert "官网 CI 预检失败" in card_text
+    assert "tests/test_smoke.py::test_boom" in card_text
+
+    # 2. Resume (--skip-scan) with a past report date keeps original date/window and blocks overlap with open PR.
+    res_paths = _setup_stubbed_weekly_env(tmp_path / "resume", prev_date_start=w41_start, prev_date_end=w41_end)
+    res_report_dir = res_paths["radar_dir"] / "data" / "reports" / w42_end
+    res_report_dir.mkdir(parents=True)
+    (res_report_dir / f"intel_report_{w42_end}.json").write_text(
+        json.dumps({"period": {"days": 7, "start": f"{w41_end}T00:00:00", "end": f"{w42_end}T00:00:00"}, "summary": {"total_datasets": 12}}),
+        encoding="utf-8",
+    )
+    (res_report_dir / f"intel_report_{w42_end}_insights_prompt.md").write_text("# saved prompt\n", encoding="utf-8")
+    res_env = env.copy()
+    res_env.update(
+        {
+            "PATH": f"{res_paths['bin_dir']}:{os.environ.get('PATH', '')}",
+            "RADAR_DIR": str(res_paths["radar_dir"]),
+            "WEBSITE_DIR": str(res_paths["website_dir"]),
+            "VENV": str(res_paths["venv_dir"]),
+        }
+    )
+    res_proc = subprocess.run(
+        ["bash", str(res_paths["radar_dir"] / "run_weekly.sh"), w42_end, "--skip-scan", "--no-auto-merge"],
+        env=res_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_proc.returncode == 0, res_proc.stdout + "\n" + res_proc.stderr
+    assert not (res_paths["capture_dir"] / "scan_args.json").exists()
+    res_body = (res_paths["capture_dir"] / "pr_body.md").read_text(encoding="utf-8")
+    assert f"through {w42_end}" in res_body
+    assert f"Live window: {w41_end} 至 {w42_end}" in res_body
+    assert "官网 CI 预检**：通过" in res_body
+
+    # Overlapping open PR blocks Step 1.5 even during --skip-scan.
+    _make_executable(
+        res_paths["bin_dir"] / "gh",
+        f"""#!/bin/bash
+if [[ "$1 $2" == "pr list" ]]; then
+  cat "{open_prs_file}"
+  exit 0
+fi
+exit 99
+""",
+    )
+    overlap_proc = subprocess.run(
+        ["bash", str(res_paths["radar_dir"] / "run_weekly.sh"), w42_end, "--skip-scan", "--no-auto-merge"],
+        env=res_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert overlap_proc.returncode != 0
+    assert "重叠" in (overlap_proc.stdout + overlap_proc.stderr)

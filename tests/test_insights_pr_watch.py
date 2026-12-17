@@ -21,10 +21,13 @@ from insights_pr_watch import (
     build_pr_opened_card,
     build_run_failure_card,
     determine_blockers,
+    extract_failure_details,
     format_created_beijing,
+    has_ci_failure_or_conflict,
     hours_open,
     is_stale,
     parse_week,
+    should_notify_pr,
 )
 
 NOW = datetime(2026, 9, 26, 2, 0, 0, tzinfo=timezone.utc)
@@ -107,11 +110,11 @@ def test_is_stale_false_when_closed():
 # ── determine_blockers ──
 
 def test_missing_required_status_is_reported():
-    # This is the actual W29 / PR #135 situation: no linrui-review context
-    # ever showed up in the rollup at all.
+    # Missing linrui-review context should report waiting for Kai, never Linrui.
     pr = make_pr()
     reasons = determine_blockers(pr)
-    assert any("林锐" in r and "还没审" in r for r in reasons)
+    assert "待刘凯确认合并" in reasons
+    assert not any("林锐" in r for r in reasons)
 
 
 def test_required_status_failed_is_reported():
@@ -121,7 +124,8 @@ def test_required_status_failed_is_reported():
         ]
     )
     reasons = determine_blockers(pr)
-    assert any("林锐" in r and "没通过" in r for r in reasons)
+    assert any("没通过" in r and "待刘凯确认合并" in r for r in reasons)
+    assert not any("林锐" in r for r in reasons)
 
 
 def test_required_status_pending_is_reported():
@@ -131,7 +135,8 @@ def test_required_status_pending_is_reported():
         ]
     )
     reasons = determine_blockers(pr)
-    assert any("林锐" in r and "审查中" in r for r in reasons)
+    assert any("审查中" in r and "待刘凯确认合并" in r for r in reasons)
+    assert not any("林锐" in r for r in reasons)
 
 
 def test_required_status_success_is_not_reported_as_blocker():
@@ -392,3 +397,131 @@ def test_build_pr_opened_card_and_cli_dry_run(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert "情报周刊 W42 PR 已开出" in proc.stdout
     assert "未发送" in proc.stdout
+
+
+def test_should_notify_pr_uses_shorter_threshold_for_ci_failure_and_conflict():
+    now = datetime(2026, 12, 20, 2, 0, 0, tzinfo=timezone.utc)
+    # Opened 23.5h ago (Saturday 02:30 UTC): just shy of 24h.
+    clean_23h = make_pr(createdAt="2026-12-19T02:30:00Z")
+    assert has_ci_failure_or_conflict(clean_23h) is False
+    assert should_notify_pr(clean_23h, min_hours=24, urgent_min_hours=2, now=now) is False
+
+    # Same PR with failing CI check -> alerted immediately once >= 2h.
+    ci_fail_23h = make_pr(
+        createdAt="2026-12-19T02:30:00Z",
+        statusCheckRollup=[{"name": "check", "workflowName": "CI", "conclusion": "FAILURE"}],
+    )
+    assert has_ci_failure_or_conflict(ci_fail_23h) is True
+    assert should_notify_pr(ci_fail_23h, min_hours=24, urgent_min_hours=2, now=now) is True
+
+    # 1.5h old failing PR waits until 2h; 2.5h old triggers.
+    ci_fail_90m = make_pr(
+        createdAt="2026-12-20T00:30:00Z",
+        statusCheckRollup=[{"name": "check", "conclusion": "FAILURE"}],
+    )
+    ci_fail_150m = make_pr(
+        createdAt="2026-12-19T23:30:00Z",
+        statusCheckRollup=[{"context": "ci/test", "state": "FAILURE"}],
+    )
+    assert should_notify_pr(ci_fail_90m, min_hours=24, urgent_min_hours=2, now=now) is False
+    assert should_notify_pr(ci_fail_150m, min_hours=24, urgent_min_hours=2, now=now) is True
+
+    # Merge conflict uses 2h threshold too, while draft/closed stay silent.
+    conflict_3h = make_pr(createdAt="2026-12-19T23:00:00Z", mergeable="CONFLICTING")
+    assert should_notify_pr(conflict_3h, min_hours=24, urgent_min_hours=2, now=now) is True
+    assert should_notify_pr(make_pr(createdAt="2026-12-19T23:00:00Z", mergeStateStatus="DIRTY"), now=now) is True
+    assert should_notify_pr(make_pr(createdAt="2026-12-19T23:00:00Z", mergeable="CONFLICTING", isDraft=True), now=now) is False
+    assert should_notify_pr(make_pr(createdAt="2026-12-19T23:00:00Z", mergeable="CONFLICTING", state="CLOSED"), now=now) is False
+
+
+def test_extract_failure_details_and_failure_card_resume_hint(tmp_path):
+    log_text = (
+        "\x1b[0;32m▶ Step 1: Radar 扫描\x1b[0m\n"
+        "✓ 扫描完成\n"
+        "\x1b[0;32m▶ Step 2: API 分析洞察\x1b[0m\n"
+        "  ⚠ 暂时性错误（空流），30s 后重试 (1/3)...\n"
+        "\x1b[0;31m✗ RuntimeError: OpenAI-compatible stream returned no content kly-proxy-LEAKED999\x1b[0m\n"
+    )
+    step, err = extract_failure_details(log_text)
+    assert step == "Step 2: API 分析洞察"
+    assert "returned no content" in err
+    assert "kly-proxy-LEAKED999" not in err
+
+    card = build_run_failure_card(
+        run_url="https://github.com/liuxiaotong/ai-dataset-radar/actions/runs/98765",
+        run_id="98765",
+        failed_step=step,
+        last_error=err,
+    )
+    content = card["elements"][0]["text"]["content"]
+    assert "失败步骤：Step 2: API 分析洞察" in content
+    assert "returned no content" in content
+    assert "resume_run_id" in content
+    assert "98765" in content
+    assert "`" not in content
+    assert "\n- " not in content
+
+    log_file = tmp_path / "weekly-run.log"
+    log_file.write_text(log_text, encoding="utf-8")
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "scripts/insights_pr_watch_cli.py",
+            "--dry-run",
+            "failure",
+            "--run-url",
+            "https://github.com/liuxiaotong/ai-dataset-radar/actions/runs/98765",
+            "--run-id",
+            "98765",
+            "--log-file",
+            str(log_file),
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Step 2: API 分析洞察" in proc.stdout
+    assert "resume_run_id" in proc.stdout
+    assert "kly-proxy-LEAKED999" not in proc.stdout
+
+
+def test_build_pr_opened_card_shows_website_pytest_drops_and_duplicates():
+    card_fail = build_pr_opened_card(
+        week="W42",
+        title="测试",
+        pr_url="https://github.com/liuxiaotong/knowlyr-website/pull/245",
+        summary={
+            "website_pytest": {
+                "status": "failed",
+                "failed_tests": ["tests/test_site_quality.py::test_a", "tests/test_build.py::test_b"],
+                "exit_code": 1,
+            },
+            "source_drops": [{"message": "Hacker News：上期 14 → 本期 0（由非零变为零）"}],
+            "duplicate_warnings": ["[DUPLICATE_RECENT_IDENTIFIER] 标识 `allenai/x` 已报道"],
+            "needs_attention": False,
+        },
+    )
+    assert card_fail["header"]["template"] == "orange"
+    content = card_fail["elements"][0]["text"]["content"]
+    assert "官网 CI 预检失败" in content
+    assert "tests/test_site_quality.py::test_a" in content
+    assert "tests/test_build.py::test_b" in content
+    assert "Hacker News" in content
+    assert "重复标识提醒：1 项" in content
+    assert "待刘凯确认合并" in content
+    assert "`" not in content
+
+    card_pass = build_pr_opened_card(
+        week="W42",
+        title="测试",
+        pr_url="https://github.com/liuxiaotong/knowlyr-website/pull/246",
+        summary={
+            "website_pytest": {"status": "passed", "summary_line": "12 passed in 1.2s"},
+            "needs_attention": False,
+        },
+    )
+    assert card_pass["header"]["template"] == "blue"
+    assert "官网 CI 预检：通过（12 passed in 1.2s）" in card_pass["elements"][0]["text"]["content"]
