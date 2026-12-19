@@ -157,7 +157,7 @@ Intelligence sources for AI training data are highly dispersed -- labs publish m
 | **Blogs** | 71 sources | Labs + researchers + independent blogs + data vendors |
 | **GitHub** | 51 orgs | AI labs + Chinese open-source + robotics + data vendors |
 | **Papers** | 2 sources | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **Benchmark Curves** | 7 public sources | Epoch AI (76 curves) + SWE-bench + Every Eval Ever (CC BY 4.0) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
+| **Benchmark Curves** | 11 public sources | Epoch AI (CC BY 4.0) + SWE-bench + Every Eval Ever (CC BY 4.0) + ARC Prize + LiveBench 2.0 + Sierra τ-bench / τ-Voice v2 (MIT) + LMArena Agent + Terminal-Bench (Apache 2.0) + OSWorld-V2 (Apache 2.0) + KernelBench (MIT) + CyberGym (Apache 2.0) |
 | **Public Demand Side** | 20+ sources | 20 public job boards + an overseas expert marketplace (strictly anonymized) |
 
 Fully asynchronous architecture capable of executing 500+ concurrent requests per scan, with collection latency determined by the slowest source rather than the sum of all sources. Playwright is used for blog sources requiring dynamic rendering.
@@ -388,7 +388,7 @@ Type `/` in Claude Code to invoke. Covers the complete competitive intelligence 
 | **Blogs** | 71 sources | Labs + researchers + independent blogs + data vendors |
 | **GitHub** | 51 orgs | AI labs + Chinese open-source + robotics + data vendors |
 | **Papers** | 2 sources | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **Benchmark Curves** | 7 public sources | Epoch AI (76 curves) + SWE-bench + Every Eval Ever (CC BY 4.0) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
+| **Benchmark Curves** | 11 public sources | Epoch AI (CC BY 4.0) + SWE-bench + Every Eval Ever (CC BY 4.0) + ARC Prize + LiveBench 2.0 + Sierra τ-bench / τ-Voice v2 (MIT) + LMArena Agent + Terminal-Bench (Apache 2.0) + OSWorld-V2 (Apache 2.0) + KernelBench (MIT) + CyberGym (Apache 2.0) |
 | **Public Demand Side** | 20+ sources | 20 public job boards + an overseas expert marketplace (strictly anonymized) |
 
 > Vendor taxonomy, X account details, and dataset classification system available in [Data Sources Documentation](docs/data-sources.md). Output JSON Schema available in [Schema Specification](docs/schema.md).

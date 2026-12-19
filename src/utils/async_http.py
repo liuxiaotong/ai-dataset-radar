@@ -164,6 +164,95 @@ class AsyncHTTPClient:
         except UnicodeDecodeError:
             return data.decode("utf-8", errors="replace")
 
+    async def post(
+        self,
+        url: str,
+        json_body: Optional[Any] = None,
+        data: Optional[Any] = None,
+        headers: dict = None,
+        max_retries: int = DEFAULT_RETRIES,
+        backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
+        timeout: Optional[aiohttp.ClientTimeout] = None,
+    ) -> Optional[bytes]:
+        """Async POST with retry and rate limit handling. Returns response body bytes."""
+        session = await self._get_session()
+        req_kwargs: dict[str, Any] = {"headers": headers}
+        if json_body is not None:
+            req_kwargs["json"] = json_body
+        elif data is not None:
+            req_kwargs["data"] = data
+        if timeout is not None:
+            req_kwargs["timeout"] = timeout
+        for attempt in range(max_retries):
+            try:
+                async with session.post(url, **req_kwargs) as resp:
+                    if resp.status == 200:
+                        return await resp.read()
+                    elif resp.status == 429:
+                        retry_after = resp.headers.get("Retry-After", "60")
+                        try:
+                            wait = min(int(retry_after), 120)
+                        except ValueError:
+                            wait = 60
+                        logger.warning("Rate limited on POST %s, waiting %ds", url, wait)
+                        await asyncio.sleep(wait)
+                    elif resp.status >= 500:
+                        wait = backoff_factor * (2 ** attempt)
+                        logger.warning(
+                            "Server error %d for POST %s, retry in %.1fs",
+                            resp.status, url, wait,
+                        )
+                        await asyncio.sleep(wait)
+                    elif resp.status in (403, 404):
+                        logger.warning("HTTP %d for POST %s", resp.status, url)
+                        return None
+                    else:
+                        logger.warning("HTTP %d for POST %s", resp.status, url)
+                        return None
+            except asyncio.TimeoutError:
+                if attempt < max_retries - 1:
+                    wait = backoff_factor * (2 ** attempt)
+                    logger.warning("Timeout for POST %s, retry in %.1fs", url, wait)
+                    await asyncio.sleep(wait)
+                else:
+                    logger.error("All retries timed out for POST %s", url)
+                    return None
+            except aiohttp.ClientError as e:
+                if attempt < max_retries - 1:
+                    wait = backoff_factor * (2 ** attempt)
+                    logger.warning("Request error for POST %s: %s, retry in %.1fs", url, e, wait)
+                    await asyncio.sleep(wait)
+                else:
+                    logger.error("All retries failed for POST %s: %s", url, e)
+                    return None
+        return None
+
+    async def post_json(
+        self,
+        url: str,
+        json_body: Optional[Any] = None,
+        headers: dict = None,
+        max_retries: int = DEFAULT_RETRIES,
+        backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
+        timeout: Optional[aiohttp.ClientTimeout] = None,
+    ) -> Optional[Any]:
+        """Async POST JSON and parse JSON response."""
+        data = await self.post(
+            url,
+            json_body=json_body,
+            headers=headers,
+            max_retries=max_retries,
+            backoff_factor=backoff_factor,
+            timeout=timeout,
+        )
+        if data is None:
+            return None
+        try:
+            return json.loads(data)
+        except (json.JSONDecodeError, ValueError) as e:
+            logger.error("JSON parse error for POST %s: %s", url, e)
+            return None
+
     async def head(
         self,
         url: str,

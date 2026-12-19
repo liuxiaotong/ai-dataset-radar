@@ -37,6 +37,11 @@ ALLOWED_CACHE_FILENAMES = (
     "livebench_v2_last_ok.json",
     "tau_bench_last_ok.json",
     "lmarena_last_ok.json",
+    "terminal_bench_last_ok.json",
+    "osworld_v2_last_ok.json",
+    "kernelbench_last_ok.json",
+    "cybergym_last_ok.json",
+    "generational_anchors_last_ok.json",
     "ats_jobs_last_ok.json",
     "expert_marketplace_last_ok.json",
 )

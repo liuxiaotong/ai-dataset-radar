@@ -33,8 +33,10 @@ from utils.logging_config import get_logger
 
 logger = get_logger("benchmarks.tau_bench")
 
-TAU_ATTRIBUTION = "Sierra τ-bench Public Submissions (S3)"
+TAU_ATTRIBUTION = "Sierra τ-bench Public Submissions (MIT)"
+TAU_LICENSE = "MIT"
 TAU_PUBLIC_URL = "https://taubench.com/"
+DEFAULT_TAU_VOICE_LEADERBOARD_URL = "https://taubench.com/voice-leaderboard.json"
 DEFAULT_TAU_S3_BASE = "https://sierra-tau-bench-public.s3.us-west-2.amazonaws.com/submissions"
 DEFAULT_TAU_GH_BASE = (
     "https://raw.githubusercontent.com/sierra-research/tau2-bench/main/web/leaderboard/public/submissions"
@@ -137,23 +139,82 @@ def _summarize_paired_pass_k(
     }
 
 
+def parse_tau_voice_leaderboard_json(
+    raw_obj: Mapping[str, Any],
+) -> dict[str, list[tuple[Optional[str], float]]]:
+    """Parse ``https://taubench.com/voice-leaderboard.json`` (6-lang Voice v2 + Banking + Intake)."""
+    out: dict[str, list[tuple[Optional[str], float]]] = {
+        "tau_voice_v2": [],
+        "tau_voice_v2_banking_knowledge": [],
+        "tau_voice_v2_banking_en": [],
+        "tau_voice_v2_domain": [],
+    }
+    rows = raw_obj.get("rows") if isinstance(raw_obj.get("rows"), list) else []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        meta = row.get("metadata") if isinstance(row.get("metadata"), Mapping) else {}
+        row_date = parse_iso_date(meta.get("submission_date")) or parse_iso_date(row.get("dir"))
+        sub = row.get("submission") if isinstance(row.get("submission"), Mapping) else {}
+        summ = sub.get("summary") if isinstance(sub.get("summary"), Mapping) else {}
+        core_sc = _norm_pct(summ.get("score") if summ.get("score") is not None else summ.get("observed_score"))
+        if core_sc is not None:
+            out["tau_voice_v2"].append((row_date, core_sc))
+
+        extras = row.get("extras") if isinstance(row.get("extras"), Mapping) else {}
+        bk = extras.get("banking_knowledge")
+        if isinstance(bk, Mapping):
+            bk_meta = bk.get("metadata") if isinstance(bk.get("metadata"), Mapping) else {}
+            bk_date = parse_iso_date(bk_meta.get("submission_date")) or row_date
+            bk_sub = bk.get("submission") if isinstance(bk.get("submission"), Mapping) else bk
+            bk_summ = bk_sub.get("summary") if isinstance(bk_sub.get("summary"), Mapping) else {}
+            bk_sc = _norm_pct(
+                bk_summ.get("score") if bk_summ.get("score") is not None else bk_summ.get("observed_score")
+            )
+            if bk_sc is not None:
+                out["tau_voice_v2_banking_knowledge"].append((bk_date, bk_sc))
+            by_lang = bk_summ.get("by_language") if isinstance(bk_summ.get("by_language"), Mapping) else {}
+            en_obj = by_lang.get("en") if isinstance(by_lang.get("en"), Mapping) else {}
+            en_sc = _norm_pct(en_obj.get("score") if en_obj.get("score") is not None else en_obj.get("observed_score"))
+            if en_sc is not None:
+                out["tau_voice_v2_banking_en"].append((bk_date, en_sc))
+
+        intake = extras.get("intake")
+        if isinstance(intake, Mapping):
+            in_meta = intake.get("metadata") if isinstance(intake.get("metadata"), Mapping) else {}
+            in_date = parse_iso_date(in_meta.get("submission_date")) or row_date
+            in_sub = intake.get("submission") if isinstance(intake.get("submission"), Mapping) else intake
+            in_summ = in_sub.get("summary") if isinstance(in_sub.get("summary"), Mapping) else {}
+            in_sc = _norm_pct(
+                in_summ.get("score") if in_summ.get("score") is not None else in_summ.get("observed_score")
+            )
+            if in_sc is not None:
+                out["tau_voice_v2_domain"].append((in_date, in_sc))
+
+    return out
+
+
 def parse_tau_submissions(
     records_by_track: Mapping[str, Sequence[tuple[str, Mapping[str, Any]]]],
     *,
+    voice_v2_leaderboard: Optional[Mapping[str, Any]] = None,
     snapshot_date: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Parse Sierra τ-bench per-track submission JSONs into anonymized tracks & contrast summary."""
+    """Parse Sierra τ-bench per-track submission JSONs + Voice v2 leaderboard into anonymized tracks."""
     as_of = today_iso(snapshot_date)
 
     # Collect dated points for each analytical sub-benchmark
     series: dict[str, list[tuple[Optional[str], float]]] = {
         "tau2_core_text": [],
         "tau3_banking_knowledge": [],
+        "tau3_banking_single_model": [],
         "tau_voice_v1": [],
         "tau_voice_banking_knowledge": [],
         "tau_voice_v2": [],
+        "tau_voice_v2_banking_knowledge": [],
         "tau_voice_v2_domain": [],
     }
+    voice_v2_banking_en_pts: list[tuple[Optional[str], float]] = []
     # Paired (pass_1, pass_3, pass_4) records for multi-trial consistency decay analysis
     core_3dom_pairs: list[tuple[float, Optional[float], float]] = []
     domain_pairs: dict[str, list[tuple[float, Optional[float], float]]] = {
@@ -183,6 +244,7 @@ def parse_tau_submissions(
             dt = parse_iso_date(payload.get("submission_date")) or parse_iso_date(sid)
             core_avg, bk = _extract_v1_scores(payload)
             pass_k_map = _extract_v1_pass_k(payload)
+            sub_type = str(payload.get("submission_type") or "standard").strip().lower()
             if track_name == "voice_submissions":
                 if core_avg is not None:
                     series["tau_voice_v1"].append((dt, core_avg))
@@ -196,6 +258,8 @@ def parse_tau_submissions(
                     series["tau2_core_text"].append((dt, core_avg))
                 if bk is not None:
                     series["tau3_banking_knowledge"].append((dt, bk))
+                    if sub_type != "custom":
+                        series["tau3_banking_single_model"].append((dt, bk))
                 for dom, dom_vals in pass_k_map.items():
                     if dom in domain_pairs and "pass_1" in dom_vals and "pass_4" in dom_vals:
                         domain_pairs[dom].append((dom_vals["pass_1"], dom_vals.get("pass_3"), dom_vals["pass_4"]))
@@ -212,6 +276,17 @@ def parse_tau_submissions(
                     )
                     core_3dom_pairs.append((p1_avg, p3_avg, p4_avg))
 
+    # Merge official voice-leaderboard.json (Voice v2 6-language Core / Banking / Intake)
+    if isinstance(voice_v2_leaderboard, Mapping):
+        v2_parsed = parse_tau_voice_leaderboard_json(voice_v2_leaderboard)
+        v2_rows = voice_v2_leaderboard.get("rows")
+        if isinstance(v2_rows, list):
+            parsed_submissions_total += len(v2_rows)
+        for key in ("tau_voice_v2", "tau_voice_v2_banking_knowledge", "tau_voice_v2_domain"):
+            if v2_parsed.get(key):
+                series[key] = list(v2_parsed[key])
+        voice_v2_banking_en_pts = list(v2_parsed.get("tau_voice_v2_banking_en") or [])
+
     consistency_decay: dict[str, Any] = {
         "tau2_core_text": _summarize_paired_pass_k(core_3dom_pairs),
         "tau2_retail": _summarize_paired_pass_k(domain_pairs["retail"]),
@@ -220,6 +295,10 @@ def parse_tau_submissions(
         "tau3_banking_knowledge": _summarize_paired_pass_k(domain_pairs["banking_knowledge"]),
         "voice_pass_k_available": bool(voice_pass_k_pairs),
     }
+
+    voice_v2_bk_en_peak = (
+        round(max(s for _, s in voice_v2_banking_en_pts), 2) if voice_v2_banking_en_pts else None
+    )
 
     track_specs = (
         {
@@ -233,8 +312,16 @@ def parse_tau_submissions(
         {
             "id": "tau3_banking_knowledge",
             "name": "τ³ Banking Knowledge",
-            "label_zh": "τ³ 银行知识检索",
-            "label_en": "τ³ Banking Knowledge",
+            "label_zh": "τ³ 银行知识检索（含定制系统）",
+            "label_en": "τ³ Banking Knowledge (All)",
+            "modality": "text",
+            "window_role": "climbing_new_window",
+        },
+        {
+            "id": "tau3_banking_single_model",
+            "name": "τ³-Banking (Single-Model)",
+            "label_zh": "τ³-Banking 单模型",
+            "label_en": "τ³-Banking (Single-Model)",
             "modality": "text",
             "window_role": "climbing_new_window",
         },
@@ -249,18 +336,26 @@ def parse_tau_submissions(
         {
             "id": "tau_voice_banking_knowledge",
             "name": "τ-Voice Banking Knowledge",
-            "label_zh": "τ-Voice 语音银行知识",
-            "label_en": "τ-Voice Banking Knowledge",
+            "label_zh": "τ-Voice v1 语音银行知识",
+            "label_en": "τ-Voice v1 Banking Knowledge",
             "modality": "voice",
             "window_role": "low_saturation_new_window",
         },
         {
             "id": "tau_voice_v2",
             "name": "τ-Voice v2 Core",
-            "label_zh": "τ-Voice v2 语音核心",
-            "label_en": "τ-Voice v2 Core",
+            "label_zh": "τ-Voice v2 语音核心（6 语种）",
+            "label_en": "τ-Voice v2 Core (6-Lang)",
             "modality": "voice",
             "window_role": "saturated_baseline",
+        },
+        {
+            "id": "tau_voice_v2_banking_knowledge",
+            "name": "τ-Voice v2 Banking Knowledge",
+            "label_zh": "τ-Voice v2 语音银行知识（6 语种）",
+            "label_en": "τ-Voice v2 Banking Knowledge",
+            "modality": "voice",
+            "window_role": "climbing_new_window",
         },
         {
             "id": "tau_voice_v2_domain",
@@ -284,35 +379,51 @@ def parse_tau_submissions(
         track_decay = None
         if spec["id"] == "tau2_core_text":
             track_decay = consistency_decay.get("tau2_core_text")
-        elif spec["id"] == "tau3_banking_knowledge":
+        elif spec["id"] in ("tau3_banking_knowledge", "tau3_banking_single_model"):
             track_decay = consistency_decay.get("tau3_banking_knowledge")
-        tracks_out.append(
-            {
-                "id": spec["id"],
-                "name": spec["name"],
-                "label_zh": spec["label_zh"],
-                "label_en": spec["label_en"],
-                "modality": spec["modality"],
-                "window_role": spec["window_role"],
-                "is_saturated": quad == "near_saturated",
-                "is_low_saturation_window": quad == "low_saturation",
-                "quadrant": quad,
-                "n_submissions": len(pts),
-                "n_dated_points": traj["n_dated_points"],
-                "earliest_date": traj["earliest_date"],
-                "latest_date": traj["latest_date"],
-                "peak_sota": traj["peak_sota"],
-                "peak_date": traj["peak_date"],
-                "days_50_to_70": traj["days_50_to_70"],
-                "months_50_to_70": traj["months_50_to_70"],
-                "sota_3m_ago": traj["sota_3m_ago"],
-                "slope_3m_pp": traj["slope_3m"],
-                "consistency_decay": track_decay,
-                "frontier_points": traj["frontier_points"],
-            }
-        )
+        t_rec: dict[str, Any] = {
+            "id": spec["id"],
+            "name": spec["name"],
+            "label_zh": spec["label_zh"],
+            "label_en": spec["label_en"],
+            "modality": spec["modality"],
+            "window_role": spec["window_role"],
+            "is_saturated": quad == "near_saturated",
+            "is_low_saturation_window": quad == "low_saturation",
+            "quadrant": quad,
+            "n_submissions": len(pts),
+            "n_dated_points": traj["n_dated_points"],
+            "earliest_date": traj["earliest_date"],
+            "latest_date": traj["latest_date"],
+            "peak_sota": traj["peak_sota"],
+            "peak_date": traj["peak_date"],
+            "days_50_to_70": traj["days_50_to_70"],
+            "months_50_to_70": traj["months_50_to_70"],
+            "sota_3m_ago": traj["sota_3m_ago"],
+            "slope_3m_pp": traj["slope_3m"],
+            "consistency_decay": track_decay,
+            "frontier_points": traj["frontier_points"],
+        }
+        if spec["id"] == "tau_voice_v2_banking_knowledge" and voice_v2_bk_en_peak is not None:
+            t_rec["en_peak_sota"] = voice_v2_bk_en_peak
+            pk_f = float(traj["peak_sota"]) + 1e-9
+            en_f = float(voice_v2_bk_en_peak) + 1e-9
+            t_rec["note_zh"] = f"6 语种 {pk_f:.1f}% · 英文单语 {en_f:.1f}%"
+            t_rec["note_en"] = f"6-lang {pk_f:.1f}% · EN {en_f:.1f}%"
+        tracks_out.append(t_rec)
 
     by_id = {t["id"]: t for t in tracks_out}
+    # Attach custom-system cross-reference note onto single-model tau3 banking
+    if "tau3_banking_single_model" in by_id and "tau3_banking_knowledge" in by_id:
+        all_s = by_id["tau3_banking_knowledge"].get("peak_sota")
+        sm_s = by_id["tau3_banking_single_model"].get("peak_sota")
+        if all_s is not None and sm_s is not None and all_s > sm_s + 0.5:
+            by_id["tau3_banking_single_model"]["custom_system_peak_sota"] = all_s
+            sm_f = float(sm_s) + 1e-9
+            all_f = float(all_s) + 1e-9
+            by_id["tau3_banking_single_model"]["note_zh"] = f"单模型 {sm_f:.1f}%（定制系统 {all_f:.1f}% 已破 70%）"
+            by_id["tau3_banking_single_model"]["note_en"] = f"Single-model {sm_f:.1f}% (Custom system {all_f:.1f}% >70%)"
+
     latest_dates = [t["latest_date"] for t in tracks_out if t.get("latest_date")]
     payload = {
         "status": "ok" if tracks_out else "unavailable",
@@ -321,7 +432,9 @@ def parse_tau_submissions(
         "snapshot_date": as_of,
         "source_id": "tau_bench",
         "source_attribution": TAU_ATTRIBUTION,
+        "license": TAU_LICENSE,
         "source_url": TAU_PUBLIC_URL,
+        "voice_leaderboard_url": DEFAULT_TAU_VOICE_LEADERBOARD_URL,
         "latest_eval_date": max(latest_dates) if latest_dates else as_of,
         "parsed_submissions_total": parsed_submissions_total,
         "tracks": tracks_out,
@@ -331,11 +444,15 @@ def parse_tau_submissions(
             "low_saturation_tracks": [t["id"] for t in tracks_out if t["is_low_saturation_window"]],
             "tau2_core_sota": by_id.get("tau2_core_text", {}).get("peak_sota"),
             "tau3_banking_sota": by_id.get("tau3_banking_knowledge", {}).get("peak_sota"),
+            "tau3_banking_single_model_sota": by_id.get("tau3_banking_single_model", {}).get("peak_sota"),
+            "tau3_banking_single_model_pass_4": (consistency_decay.get("tau3_banking_knowledge") or {}).get("best_pass_4"),
             "tau3_banking_months_50_to_70": by_id.get("tau3_banking_knowledge", {}).get("months_50_to_70"),
             "tau3_banking_slope_3m_pp": by_id.get("tau3_banking_knowledge", {}).get("slope_3m_pp"),
             "tau_voice_v1_sota": by_id.get("tau_voice_v1", {}).get("peak_sota"),
             "tau_voice_v1_months_50_to_70": by_id.get("tau_voice_v1", {}).get("months_50_to_70"),
             "tau_voice_banking_sota": by_id.get("tau_voice_banking_knowledge", {}).get("peak_sota"),
+            "tau_voice_v2_banking_sota": by_id.get("tau_voice_v2_banking_knowledge", {}).get("peak_sota"),
+            "tau_voice_v2_banking_en_sota": voice_v2_bk_en_peak,
         },
     }
     assert_payload_sanitized(payload, context="tau_bench summary")
@@ -355,6 +472,9 @@ class TauBenchScraper:
         tau_cfg = cfg.get("tau_bench", {}) or {}
         self.s3_base_url = str(tau_cfg.get("s3_base_url") or DEFAULT_TAU_S3_BASE).rstrip("/")
         self.gh_base_url = str(tau_cfg.get("github_base_url") or DEFAULT_TAU_GH_BASE).rstrip("/")
+        self.voice_leaderboard_url = str(
+            tau_cfg.get("voice_leaderboard_url") or DEFAULT_TAU_VOICE_LEADERBOARD_URL
+        )
         self.max_concurrency = int(tau_cfg.get("max_concurrency") or 12)
         self.user_agent = str(tau_cfg.get("user_agent") or DEFAULT_BENCHMARK_UA)
         self._http = http_client
@@ -444,10 +564,15 @@ class TauBenchScraper:
                 if obj is not None:
                     records_by_track.setdefault(track, []).append((sid, obj))
 
-            if not records_by_track:
+            voice_v2_lb = await client.get_json(self.voice_leaderboard_url, headers=headers)
+            if not records_by_track and not isinstance(voice_v2_lb, Mapping):
                 return self._fallback("no_submissions_parsed", as_of)
 
-            parsed = parse_tau_submissions(records_by_track, snapshot_date=as_of)
+            parsed = parse_tau_submissions(
+                records_by_track,
+                voice_v2_leaderboard=voice_v2_lb if isinstance(voice_v2_lb, Mapping) else None,
+                snapshot_date=as_of,
+            )
             parsed["last_success_date"] = as_of
             save_json_cache(self.cache_path, parsed)
             return parsed

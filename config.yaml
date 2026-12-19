@@ -1744,6 +1744,7 @@ benchmark_saturation:
     enabled: true
     s3_base_url: "https://sierra-tau-bench-public.s3.us-west-2.amazonaws.com/submissions"
     github_base_url: "https://raw.githubusercontent.com/sierra-research/tau2-bench/main/web/leaderboard/public/submissions"
+    voice_leaderboard_url: "https://taubench.com/voice-leaderboard.json"
     max_concurrency: 12
     user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
   lmarena:
@@ -1752,6 +1753,32 @@ benchmark_saturation:
     arenas:
       - "agent"
     user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  # P3 2026 H2 真实活源（动态发现滚动最新版本，零硬编码版本、零停更死榜、零非商用源）
+  terminal_bench:
+    enabled: true
+    home_url: "https://www.tbench.ai/"
+    api_url: "https://api.harborframework.com/functions/v1/leaderboard-read"
+    page_size: 100
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  osworld_v2:
+    enabled: true
+    url: "https://osworld-v2.xlang.ai/static/data/leaderboard/official-results.json"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  kernelbench:
+    enabled: true
+    url: "https://kernelbench.com/data/models.json"
+    suite_key: "hard"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  cybergym:
+    enabled: true
+    cyberbingym_url: "https://www.cybergym.io/assets/data/cyberbingym.json"
+    exploitgym_url: "https://www.cybergym.io/assets/data/exploitgym.json"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  generational_anchors:
+    enabled: true
+    swe_rebench_url: "https://swe-rebench.com/"
+    androidworld_url: "https://docs.google.com/spreadsheets/d/1cchzP9dlTZ3WXQTfYNhh3avxoLipqHN75v1Tb86uhHo/export?format=csv&gid=0"
+    mcpmark_url: "https://mcpmark.ai/leaderboard/verified"
 
 ats_jobs_tracker:
   enabled: true

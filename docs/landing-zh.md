@@ -93,7 +93,7 @@ docker compose run scan
 | **博客** | 71 源 | 实验室 + 研究者 + 独立博客 + 数据供应商 |
 | **GitHub** | 51 orgs | AI 实验室 + 中国开源 + 机器人 + 数据供应商 |
 | **论文** | 2 源 | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **评测基准曲线** | 7 大公开源 | Epoch AI（76 条曲线）+ SWE-bench + Every Eval Ever (CC BY 4.0) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
+| **评测基准曲线** | 11 大公开源 | Epoch AI (CC BY 4.0) + SWE-bench + Every Eval Ever (CC BY 4.0) + ARC Prize + LiveBench 2.0 + Sierra τ-bench / τ-Voice v2 (MIT) + LMArena Agent + Terminal-Bench (Apache 2.0) + OSWorld-V2 (Apache 2.0) + KernelBench (MIT) + CyberGym (Apache 2.0) |
 | **公开需求侧** | 20+ 源 | 20 家公开招聘板 + 海外公开专家标注平台（严格脱敏聚合） |
 
 ## 生态系统

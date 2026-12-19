@@ -49,10 +49,15 @@ from intel_report import IntelReportGenerator
 from scrapers.arxiv import ArxivScraper
 from scrapers.benchmarks import (
     ARCPrizeScraper,
+    CyberGymScraper,
     EveryEvalEverScraper,
+    GenerationalAnchorsScraper,
+    KernelBenchScraper,
     LiveBenchScraper,
     LMArenaScraper,
+    OSWorldV2Scraper,
     TauBenchScraper,
+    TerminalBenchScraper,
 )
 from scrapers.epoch_benchmarks import EpochBenchmarksScraper
 from scrapers.hf_papers import HFPapersScraper
@@ -1977,6 +1982,31 @@ async def async_main(args):
             if bench_enabled and (bench_cfg.get("lmarena") or {}).get("enabled", True)
             else None
         )
+        terminal_bench_scraper = (
+            TerminalBenchScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("terminal_bench") or {}).get("enabled", True)
+            else None
+        )
+        osworld_v2_scraper = (
+            OSWorldV2Scraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("osworld_v2") or {}).get("enabled", True)
+            else None
+        )
+        kernelbench_scraper = (
+            KernelBenchScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("kernelbench") or {}).get("enabled", True)
+            else None
+        )
+        cybergym_scraper = (
+            CyberGymScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("cybergym") or {}).get("enabled", True)
+            else None
+        )
+        generational_anchors_scraper = (
+            GenerationalAnchorsScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("generational_anchors") or {}).get("enabled", True)
+            else None
+        )
         ats_cfg = config.get("ats_jobs_tracker", {}) or {}
         ats_tracker = (
             ATSJobsTracker(config, http_client=http_client)
@@ -2044,6 +2074,11 @@ async def async_main(args):
         livebench_data = None
         tau_bench_data = None
         lmarena_data = None
+        terminal_bench_data = None
+        osworld_v2_data = None
+        kernelbench_data = None
+        cybergym_data = None
+        generational_anchors_data = None
         ats_data = None
         marketplace_data = None
 
@@ -2212,6 +2247,26 @@ async def async_main(args):
             logger.info("  ↳ 前沿竞技场旁证 (LMArena Parquet)...")
             tasks["lmarena"] = lmarena_scraper.fetch(snapshot_date=date_str)
 
+        if terminal_bench_scraper:
+            logger.info("  ↳ 终端运维滚动最新版 (Terminal-Bench / Harbor)...")
+            tasks["terminal_bench"] = terminal_bench_scraper.fetch(snapshot_date=date_str)
+
+        if osworld_v2_scraper:
+            logger.info("  ↳ 真实桌面 OS 滚动最新版 (OSWorld-V2)...")
+            tasks["osworld_v2"] = osworld_v2_scraper.fetch(snapshot_date=date_str)
+
+        if kernelbench_scraper:
+            logger.info("  ↳ GPU 算子硬件利用率 (KernelBench Roofline)...")
+            tasks["kernelbench"] = kernelbench_scraper.fetch(snapshot_date=date_str)
+
+        if cybergym_scraper:
+            logger.info("  ↳ 安全攻防基准 (CyberBinGym / ExploitGym)...")
+            tasks["cybergym"] = cybergym_scraper.fetch(snapshot_date=date_str)
+
+        if generational_anchors_scraper:
+            logger.info("  ↳ 代际接棒退役锚点 (SWE-rebench V2 / AndroidWorld / MCPMark)...")
+            tasks["generational_anchors"] = generational_anchors_scraper.fetch(snapshot_date=date_str)
+
         if arxiv_scraper:
             if not hf_papers_scraper:
                 logger.info(_progress("论文抓取 (arXiv)..."))
@@ -2356,6 +2411,44 @@ async def async_main(args):
                         logger.info(
                             "  ✓ LMArena Parquet: %d 前沿赛道 (%s)",
                             len((result or {}).get("tracks") or []),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "terminal_bench":
+                        terminal_bench_data = result
+                        logger.info(
+                            "  ✓ %s: 单模型 %s%% / 路由 %s%% (%s)",
+                            (result or {}).get("display_name") or "Terminal-Bench",
+                            (result or {}).get("single_model_peak_sota"),
+                            (result or {}).get("router_peak_sota"),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "osworld_v2":
+                        osworld_v2_data = result
+                        logger.info(
+                            "  ✓ %s: 全量 SOTA %s%% (%s)",
+                            (result or {}).get("display_name") or "OSWorld-V2",
+                            (result or {}).get("peak_sota"),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "kernelbench":
+                        kernelbench_data = result
+                        logger.info(
+                            "  ✓ KernelBench Roofline: %s%% (%s)",
+                            (result or {}).get("peak_sota"),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "cybergym":
+                        cybergym_data = result
+                        logger.info(
+                            "  ✓ CyberGym: %d 轨道 (%s)",
+                            len((result or {}).get("tracks") or []),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "generational_anchors":
+                        generational_anchors_data = result
+                        logger.info(
+                            "  ✓ 代际退役锚点: %d 项 (%s)",
+                            len((result or {}).get("anchors") or {}),
                             (result or {}).get("status", "unknown"),
                         )
                 except Exception as e:
@@ -2626,6 +2719,11 @@ async def async_main(args):
                             livebench_data,
                             tau_bench_data,
                             lmarena_data,
+                            terminal_bench_data,
+                            osworld_v2_data,
+                            kernelbench_data,
+                            cybergym_data,
+                            generational_anchors_data,
                             ats_data,
                             marketplace_data,
                         )
@@ -2640,6 +2738,11 @@ async def async_main(args):
                             livebench_data=livebench_data,
                             tau_bench_data=tau_bench_data,
                             lmarena_data=lmarena_data,
+                            terminal_bench_data=terminal_bench_data,
+                            osworld_v2_data=osworld_v2_data,
+                            kernelbench_data=kernelbench_data,
+                            cybergym_data=cybergym_data,
+                            generational_anchors_data=generational_anchors_data,
                             snapshot_date=date_str,
                         )
                         if epoch_data and epoch_data.get("status") == "ok":
@@ -2659,6 +2762,11 @@ async def async_main(args):
                 livebench_data,
                 tau_bench_data,
                 lmarena_data,
+                terminal_bench_data,
+                osworld_v2_data,
+                kernelbench_data,
+                cybergym_data,
+                generational_anchors_data,
             )
         ):
             try:
@@ -2670,6 +2778,11 @@ async def async_main(args):
                     livebench_data=livebench_data,
                     tau_bench_data=tau_bench_data,
                     lmarena_data=lmarena_data,
+                    terminal_bench_data=terminal_bench_data,
+                    osworld_v2_data=osworld_v2_data,
+                    kernelbench_data=kernelbench_data,
+                    cybergym_data=cybergym_data,
+                    generational_anchors_data=generational_anchors_data,
                     snapshot_date=date_str,
                 )
             except Exception as e:
@@ -3320,6 +3433,11 @@ async def run_intel_scan(
         livebench_data = None
         tau_bench_data = None
         lmarena_data = None
+        terminal_bench_data = None
+        osworld_v2_data = None
+        kernelbench_data = None
+        cybergym_data = None
+        generational_anchors_data = None
         ats_data = None
         marketplace_data = None
 

@@ -49,6 +49,7 @@ FORBIDDEN_COMPANY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Toloka", re.compile(r"(?<![A-Za-z0-9])toloka(?![A-Za-z0-9])", re.IGNORECASE)),
     ("Appen", re.compile(r"(?<![A-Za-z0-9])appen(?![A-Za-z0-9])", re.IGNORECASE)),
     ("Micro1", re.compile(r"(?<![A-Za-z0-9])micro1(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("Datacurve", re.compile(r"(?<![A-Za-z0-9])datacurve(?:\.ai)?(?![A-Za-z0-9])", re.IGNORECASE)),
     (
         "Invisible Technologies",
         re.compile(r"(?<![A-Za-z0-9])invisible[\s_-]?tech(?:nologies)?(?![A-Za-z0-9])", re.IGNORECASE),
@@ -63,6 +64,7 @@ FORBIDDEN_TECHNICAL_HOST_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("outlier.ai", re.compile(r"outlier\.ai", re.IGNORECASE)),
     ("surgehq.ai", re.compile(r"surgehq\.ai", re.IGNORECASE)),
     ("alignerr.com", re.compile(r"alignerr\.com", re.IGNORECASE)),
+    ("datacurve.ai", re.compile(r"datacurve\.ai", re.IGNORECASE)),
 )
 
 # Forbidden non-commercial benchmark aggregators / licenses (CC BY-NC) that must NEVER

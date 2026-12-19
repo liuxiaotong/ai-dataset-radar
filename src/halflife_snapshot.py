@@ -27,32 +27,35 @@ from typing import Any, Mapping, Optional
 
 from halflife_sanitizer import assert_payload_sanitized
 
-SCHEMA_VERSION = "2.0"
+SCHEMA_VERSION = "3.0"
 SATURATION_LOW_MAX_PCT = 40.0
 SATURATION_CLIMBING_MAX_PCT = 60.0
 SATURATION_THRESHOLD_PCT = 70.0
 SLOPE_QUADRANT_SPLIT = 0.15
+STALE_H2_CUTOFF_DATE = "2026-07-01"
 
 SCOPE_NOTE = {
     "zh": (
-        "基于 7 大纯公开商用友好评测源（Epoch AI CC BY 4.0、SWE-bench、Every Eval Ever CC BY 4.0、"
-        "ARC Prize、LiveBench 2.0、Sierra τ-bench MIT 与 LMArena Agent）及匿名聚合需求侧公开信号"
-        "（零新增密钥、排除禁商用源）。全口径统一以 70% SOTA 为饱和撤退线，50%→70% 耗时经标准误门槛"
-        "（stderr ≤ 5% 且跨线幅度 ≥ 1.5σ）去噪并合并 2023–2024 组；公开评测半衰期衡量公开基准能力压缩速度，"
-        "不等同于私有 NDA 商业售卖窗口，且单次 pass^1 过 70% 不等同于连续 pass^4 生产可部署。"
+        "基于 11 大纯公开商用友好开放许可评测源（Epoch AI CC BY 4.0、SWE-bench MIT、Every Eval Ever CC BY 4.0、"
+        "ARC Prize、LiveBench 2.0 Apache 2.0、Sierra τ-bench / τ-Voice v2 MIT、LMArena Agent CC BY 4.0、"
+        "Terminal-Bench 滚动最新版 Apache 2.0、OSWorld-V2 滚动最新版 Apache 2.0、KernelBench 硬件 Roofline MIT "
+        "与 CyberGym / CyberBinGym Apache 2.0）及匿名聚合需求侧公开信号（零付费 API，仅接入商用友好开放许可源）。"
+        "全口径统一以 70% SOTA 为饱和撤退线，50%→70% 耗时经标准误门槛（stderr ≤ 5% 且跨线幅度 ≥ 1.5σ）去噪并合并 2023–2024 组；"
+        "公开评测半衰期衡量公开基准能力压缩速度，不等同于私有 NDA 商业售卖窗口，且单次 pass^1 过 70% 不等同于连续 pass^4 生产可部署。"
     ),
     "en": (
-        "Built strictly on 7 commercial-safe public benchmark sources (Epoch AI CC BY 4.0, SWE-bench, "
-        "Every Eval Ever CC BY 4.0, ARC Prize, LiveBench 2.0, Sierra τ-bench MIT, and LMArena Agent) "
-        "plus anonymized public demand-side aggregates (zero added API keys; non-commercial sources excluded). "
-        "All panels use a unified 70% SOTA saturation threshold, filter 50%→70% crossings by stderr ≤ 5% & "
-        "≥ 1.5σ jump, and merge 2023–2024 cohorts. Public benchmark half-life measures capability compression—"
-        "not private NDA commercial windows—and single-trial pass^1 ≥ 70% does not equal pass^4 production reliability."
+        "Built strictly on 11 commercial-safe, open-licensed public benchmark feeds (Epoch AI CC BY 4.0, SWE-bench MIT, "
+        "Every Eval Ever CC BY 4.0, ARC Prize, LiveBench 2.0 Apache 2.0, Sierra τ-bench / τ-Voice v2 MIT, "
+        "LMArena Agent CC BY 4.0, rolling Terminal-Bench Apache 2.0, rolling OSWorld-V2 Apache 2.0, "
+        "KernelBench GPU Roofline MIT, and CyberGym / CyberBinGym Apache 2.0) plus anonymized public demand-side aggregates "
+        "(zero paid APIs; open commercial-friendly licenses only). All panels use a unified 70% SOTA saturation threshold, "
+        "filter 50%→70% crossings by stderr ≤ 5% & ≥ 1.5σ jump, and merge 2023–2024 cohorts. Public benchmark half-life "
+        "measures capability compression—not private NDA commercial windows—and single-trial pass^1 ≥ 70% does not equal pass^4 production reliability."
     ),
 }
 
 # Curated Epoch AI benchmarks to merge into the unified percentage saturation radar
-# (avoids overlapping with Every Eval Ever / ARC Prize / SWE-bench / τ-bench first-party feeds).
+# (avoids overlapping with Every Eval Ever / ARC Prize / SWE-bench / τ-bench / OSWorld-V2 first-party feeds).
 _EPOCH_RADAR_SPECS: tuple[dict[str, str], ...] = (
     {
         "file": "osworld_2_external.csv",
@@ -69,22 +72,6 @@ _EPOCH_RADAR_SPECS: tuple[dict[str, str], ...] = (
         "track_zh": "空间推理与多步探索",
         "track_en": "Spatial Multi-Step Env",
         "demand_key": "safety_memory",
-    },
-    {
-        "file": "cl_bench_external.csv",
-        "id": "epoch_cl_bench",
-        "name": "CL-bench",
-        "track_zh": "上下文规律习得",
-        "track_en": "In-Context Rule Learning",
-        "demand_key": "post_training",
-    },
-    {
-        "file": "cl_bench_life_external.csv",
-        "id": "epoch_cl_bench_life",
-        "name": "CL-bench Life",
-        "track_zh": "长程生活场景上下文学习",
-        "track_en": "Long-Horizon Context Learning",
-        "demand_key": "post_training",
     },
     {
         "file": "rli_external.csv",
@@ -136,11 +123,30 @@ _EPOCH_RADAR_SPECS: tuple[dict[str, str], ...] = (
     },
 )
 
+# Benchmarks whose last public scoring predates 2026 H2 flagships (Spring/Summer models only):
+# explicitly excluded from core <40% priority bets and downgraded to pending-retest warning.
+_EPOCH_STALE_PENDING_SPECS: tuple[dict[str, str], ...] = (
+    {
+        "file": "cl_bench_external.csv",
+        "id": "epoch_cl_bench",
+        "name": "CL-bench",
+        "track_zh": "上下文规律习得",
+        "track_en": "In-Context Rule Learning",
+    },
+    {
+        "file": "cl_bench_life_external.csv",
+        "id": "epoch_cl_bench_life",
+        "name": "CL-bench Life",
+        "track_zh": "长程生活场景上下文学习",
+        "track_en": "Long-Horizon Context Learning",
+    },
+)
+
 # Curated high-signal featured labels for the Slope × Current SOTA research scatter SVG
-# (avoids cluttering with pre-2023 saturated NLP baselines while retaining full point cloud).
+# (avoids cluttering with pre-2023 saturated NLP baselines & excludes vendor-owned suites).
 _SCATTER_FEATURED_NAMES: dict[str, str] = {
-    "cl-bench": "CL-bench",
-    "cl-bench life": "CL-bench Life",
+    "cl-bench": "CL-bench*",
+    "cl-bench life": "CL-bench Life*",
     "osworld 2.0": "OSWorld 2.0",
     "mazebench": "MazeBench",
     "remote labor index": "RLI",
@@ -154,7 +160,6 @@ _SCATTER_FEATURED_NAMES: dict[str, str] = {
     "balrog": "Balrog",
     "osworld": "OSWorld v1",
     "terminal bench": "Terminal Bench",
-    "apex-agents": "APEX-Agents",
     "simpleqa verified": "SimpleQA",
     "gpqa diamond": "GPQA Diamond",
     "arc-agi-2": "ARC-AGI-2",
@@ -184,7 +189,11 @@ def _classify_scatter_zone(sota_pct: float, slope: float) -> tuple[str, str, str
     return ("saturated_retreat", "饱和撤退", "Saturated Retreat")
 
 
-def _build_slope_sota_quadrant(epoch_data: Mapping[str, Any]) -> dict[str, Any]:
+def _build_slope_sota_quadrant(
+    epoch_data: Mapping[str, Any],
+    *,
+    osworld_v2_data: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
     """Build structured dataset for the 'Capability Slope × Current SOTA' quadrant scatter chart."""
     edi_rows = epoch_data.get("edi_benchmarks") or []
     points: list[dict[str, Any]] = []
@@ -195,6 +204,11 @@ def _build_slope_sota_quadrant(epoch_data: Mapping[str, Any]) -> dict[str, Any]:
         "warning_60_70": 0,
         "saturated_retreat": 0,
     }
+    osw_live_ok = (
+        isinstance(osworld_v2_data, Mapping)
+        and osworld_v2_data.get("status") in ("ok", "degraded_fallback")
+        and osworld_v2_data.get("peak_sota") is not None
+    )
 
     for row in edi_rows:
         if not isinstance(row, Mapping):
@@ -207,13 +221,29 @@ def _build_slope_sota_quadrant(epoch_data: Mapping[str, Any]) -> dict[str, Any]:
         # Focus scatter plot on 2023-2026 frontier era (exclude legacy 2019-2022 NLP QA clutter)
         if rel_year < 2023:
             continue
-        sota_f = round(float(sota), 1)
-        slope_f = round(float(slope), 4)
         bname = str(row.get("name") or "").strip()
         key_l = bname.lower()
-        zone_id, zone_zh, zone_en = _classify_scatter_zone(sota_f, slope_f)
-        zone_counts[zone_id] = zone_counts.get(zone_id, 0) + 1
+        file_name = str(row.get("file") or "").strip()
+        latest_dt = str(row.get("latest_eval_date") or "")
+        sota_f = round(float(sota), 1)
+        slope_f = round(float(slope), 4)
         short_lbl = _SCATTER_FEATURED_NAMES.get(key_l, bname)
+
+        # Override lagged Epoch OSWorld 2.0 (31.4% July) with live first-party rolling OSWorld-V2
+        if file_name == "osworld_2_external.csv" and osw_live_ok:
+            sota_f = round(float(osworld_v2_data["peak_sota"]), 1)
+            bname = str(osworld_v2_data.get("display_name") or "OSWorld-V2")
+            short_lbl = bname
+            latest_dt = str(osworld_v2_data.get("latest_eval_date") or latest_dt)
+
+        # Mark CL-bench / CL-bench Life missing 2026 H2 flagships explicitly as stale pending retest
+        is_stale_pending = file_name in ("cl_bench_external.csv", "cl_bench_life_external.csv") or (
+            sota_f < SATURATION_LOW_MAX_PCT and bool(latest_dt) and latest_dt < STALE_H2_CUTOFF_DATE
+        )
+
+        zone_id, zone_zh, zone_en = _classify_scatter_zone(sota_f, slope_f)
+        if not is_stale_pending:
+            zone_counts[zone_id] = zone_counts.get(zone_id, 0) + 1
         is_featured = key_l in _SCATTER_FEATURED_NAMES
         dur_band = row.get("durability_band")
         dur_zh, dur_en = _durability_labels(dur_band)
@@ -233,9 +263,12 @@ def _build_slope_sota_quadrant(epoch_data: Mapping[str, Any]) -> dict[str, Any]:
                 "zone": zone_id,
                 "zone_zh": zone_zh,
                 "zone_en": zone_en,
+                "is_stale_pending": is_stale_pending,
+                "stale_tag_zh": "缺 2026 H2 旗舰·待复测" if is_stale_pending else "",
+                "stale_tag_en": "Missing 2026 H2 Flagships · Pending Retest" if is_stale_pending else "",
                 "cost_summary": row.get("cost_summary"),
                 "release_year": rel_year,
-                "latest_eval_date": row.get("latest_eval_date"),
+                "latest_eval_date": latest_dt,
                 "is_featured_plot": is_featured,
             }
         )
@@ -254,12 +287,12 @@ def _build_slope_sota_quadrant(epoch_data: Mapping[str, Any]) -> dict[str, Any]:
         "methodology_note_zh": (
             "横轴为最新公开 SOTA（%），竖向分区线为 40% / 60% / 70%（统一饱和撤退线）；"
             "纵轴为 Epoch AI 4PL IRT 能力斜率（estimated_slope_scaled，斜率越低窗口越耐久，斜率越高突破越迅猛）；"
-            "水平误差棒标注原始 CSV 报告的 ±1 SE 标准误，仅纳入 2023–2026 现役未替代基准。"
+            "水平误差棒标注原始 CSV 报告的 ±1 SE 标准误，带 * 灰点表示缺 2026 H2 旗舰待复测（已移出核心蓝海押注）。"
         ),
         "methodology_note_en": (
             "X-axis: latest public SOTA (%) with 40% / 60% / 70% (unified retreat) zone lines. "
             "Y-axis: Epoch AI 4PL IRT capability slope (estimated_slope_scaled; lower = longer durable window, "
-            "higher = steeper capability sweep). Horizontal whiskers show reported ±1 SE; active 2023–2026 benchmarks only."
+            "higher = steeper sweep). Whiskers show ±1 SE; muted * points denote benchmarks missing 2026 H2 flagships (pending retest)."
         ),
         "points": points,
     }
@@ -270,11 +303,19 @@ def _build_environment_rotation(
     epoch_data: Mapping[str, Any],
     swebench_data: Mapping[str, Any],
     eee_data: Optional[Mapping[str, Any]],
+    osworld_v2_data: Optional[Mapping[str, Any]] = None,
+    kernelbench_data: Optional[Mapping[str, Any]] = None,
+    cybergym_data: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Build 'Legacy >=70% Retired -> <40% Next-Gen Environments' contrast pairs."""
+    """Build 'Legacy >=70% Retired -> Next-Gen Active Environments' contrast pairs (zero stale spring data)."""
     edi_by_file = {
         str(x.get("file") or ""): x
         for x in (epoch_data.get("edi_benchmarks") or [])
+        if isinstance(x, Mapping)
+    }
+    extra_by_file = {
+        str(x.get("file") or ""): x
+        for x in (epoch_data.get("frontier_extra_benchmarks") or [])
         if isinstance(x, Mapping)
     }
     eee_by_id = {
@@ -285,27 +326,46 @@ def _build_environment_rotation(
 
     swe_peak = swebench_data.get("peak_sota") if swebench_data.get("status") == "ok" else None
     swe_last = swebench_data.get("last_submission_date") or "2026-02-26"
-    osw2 = edi_by_file.get("osworld_2_external.csv") or {}
+    osw_live = (
+        osworld_v2_data
+        if isinstance(osworld_v2_data, Mapping) and osworld_v2_data.get("peak_sota") is not None
+        else None
+    )
+    osw2_epoch = edi_by_file.get("osworld_2_external.csv") or {}
     cua = eee_by_id.get("eee_cua_bench") or {}
-    gpqa_epoch = edi_by_file.get("gpqa_diamond.csv") or {}
+    gpqa_epoch = extra_by_file.get("gpqa_diamond.csv") or edi_by_file.get("gpqa_diamond.csv") or {}
     gpqa_eee = eee_by_id.get("eee_gpqa_diamond") or {}
-    clb = edi_by_file.get("cl_bench_external.csv") or {}
+    erdos = extra_by_file.get("frontiermath_erdos.csv") or {}
+    kb_live = (
+        kernelbench_data
+        if isinstance(kernelbench_data, Mapping) and kernelbench_data.get("peak_sota") is not None
+        else None
+    )
+    cbg_live = next(
+        (
+            t
+            for t in ((cybergym_data or {}).get("tracks") or [])
+            if isinstance(t, Mapping) and t.get("id") == "cybergym_cyberbingym"
+        ),
+        None,
+    )
     hlab = eee_by_id.get("eee_hlab_legal") or {}
 
     pairs: list[dict[str, Any]] = []
 
-    # Pair 1: Legacy static code benchmark retired -> <40% real desktop/CUA environments
-    osw2_sota = osw2.get("peak_sota")
+    # Pair 1: Legacy static code benchmark retired -> Live OSWorld-V2 / <40% CUA-Bench
+    osw2_sota = osw_live["peak_sota"] if osw_live else osw2_epoch.get("peak_sota")
+    osw2_name = str(osw_live.get("display_name") or "OSWorld-V2") if osw_live else "OSWorld 2.0"
     cua_sota = cua.get("peak_sota")
     if swe_peak is not None and (osw2_sota is not None or cua_sota is not None):
         next_targets = []
         if osw2_sota is not None:
             next_targets.append(
                 {
-                    "name": "OSWorld 2.0",
+                    "name": osw2_name,
                     "sota_pct": round(float(osw2_sota), 1),
-                    "edi_slope": osw2.get("edi_slope"),
-                    "cost_summary": osw2.get("cost_summary"),
+                    "edi_slope": None if osw_live else osw2_epoch.get("edi_slope"),
+                    "cost_summary": (osw_live.get("cost_summary") if osw_live else osw2_epoch.get("cost_summary")),
                 }
             )
         if cua_sota is not None:
@@ -320,60 +380,49 @@ def _build_environment_rotation(
         pairs.append(
             {
                 "id": "code_to_desktop_env",
-                "title_zh": "旧代静态代码题污染退役 → <40% 真实桌面 / CUA 环境",
-                "title_en": "Legacy Code Bench Retired → <40% Real Desktop / CUA Envs",
+                "title_zh": "旧代静态代码题污染退役 → 真实桌面 / CUA 新环境接棒",
+                "title_en": "Legacy Code Bench Retired → Real Desktop / CUA Envs",
                 "legacy_name": "SWE-bench Verified",
                 "legacy_sota": round(float(swe_peak), 1),
                 "legacy_reason_zh": f"污染退役 · 自 {swe_last} 停更",
                 "legacy_reason_en": f"Contaminated · Stalled {swe_last}",
                 "next_targets": next_targets,
-                "next_note_zh": "长程真实 GUI 操作 · <40% 蓝海窗口开启",
-                "next_note_en": "Real multi-app GUI envs · <40% frontier window",
+                "next_note_zh": "真实 GUI 长程环境 · OSWorld-V2 爬坡 / CUA-Bench <40% 蓝海",
+                "next_note_en": "Real multi-app GUI envs · OSWorld-V2 climbing / CUA-Bench <40%",
             }
         )
 
-    # Pair 2: Saturated PhD static QA -> <40% durable in-context learning & specialized practice
-    gpqa_sota = gpqa_eee.get("peak_sota") or gpqa_epoch.get("peak_sota")
-    clb_sota = clb.get("peak_sota")
-    hlab_sota = hlab.get("peak_sota")
-    if gpqa_sota is not None and (clb_sota is not None or hlab_sota is not None):
-        next_targets = []
-        if clb_sota is not None:
-            next_targets.append(
-                {
-                    "name": "CL-bench",
-                    "sota_pct": round(float(clb_sota), 1),
-                    "edi_slope": clb.get("edi_slope"),
-                    "cost_summary": clb.get("cost_summary"),
-                }
-            )
-        if hlab_sota is not None:
-            next_targets.append(
-                {
-                    "name": "HLAB Legal",
-                    "sota_pct": round(float(hlab_sota), 1),
-                    "edi_slope": None,
-                    "cost_summary": None,
-                }
-            )
+    # Pair 2: Saturated PhD static QA -> True 2026 H2 <40% Math / Hardware Roofline / Security
+    gpqa_sota = gpqa_epoch.get("peak_sota") or gpqa_eee.get("peak_sota")
+    next_hard: list[dict[str, Any]] = []
+    if erdos.get("peak_sota") is not None:
+        next_hard.append({"name": "FrontierMath Erdős", "sota_pct": round(float(erdos["peak_sota"]), 1), "edi_slope": None, "cost_summary": None})
+    if kb_live and kb_live.get("peak_sota") is not None:
+        next_hard.append({"name": "KernelBench (Roofline)", "sota_pct": round(float(kb_live["peak_sota"]), 1), "edi_slope": None, "cost_summary": None})
+    if cbg_live and cbg_live.get("peak_sota") is not None:
+        next_hard.append({"name": "CyberBinGym", "sota_pct": round(float(cbg_live["peak_sota"]), 1), "edi_slope": None, "cost_summary": None})
+    if not next_hard and hlab.get("peak_sota") is not None:
+        next_hard.append({"name": "HLAB Legal", "sota_pct": round(float(hlab["peak_sota"]), 1), "edi_slope": None, "cost_summary": None})
+
+    if gpqa_sota is not None and next_hard:
         pairs.append(
             {
-                "id": "static_qa_to_context_legal",
-                "title_zh": "博士静态知识 QA 见顶 → <40% 上下文习得与执业判断",
-                "title_en": "Static PhD QA Ceiling → <40% In-Context & Legal Practice",
+                "id": "static_qa_to_frontier_math_sys",
+                "title_zh": "博士静态知识 QA 见顶 → <40% 开放数学、硬件算子与安全",
+                "title_en": "Static PhD QA Ceiling → <40% Open Math, GPU Kernels & Security",
                 "legacy_name": "GPQA Diamond",
                 "legacy_sota": round(float(gpqa_sota), 1),
                 "legacy_reason_zh": "静态见顶 · 公开题集区分度耗尽",
                 "legacy_reason_en": "Static ceiling · headroom exhausted",
-                "next_targets": next_targets,
-                "next_note_zh": "低斜率耐久难题（EDI slope 0.052）· 专家策展高壁垒",
-                "next_note_en": "Low-slope durable tasks (EDI 0.052) · expert-curated moat",
+                "next_targets": next_hard[:3],
+                "next_note_zh": "2026 H2 实测真蓝海（<40% · 已移出缺 H2 旗舰的 CL-bench）",
+                "next_note_en": "Verified 2026 H2 <40% blue oceans (stale CL-bench excluded)",
             }
         )
 
     return {
-        "title_zh": "老代 70% 退役 → <40% 新环境开启",
-        "title_en": "Legacy ≥70% Retired → <40% New Environments",
+        "title_zh": "老代 70% 退役 → 新代活源环境接棒",
+        "title_en": "Legacy ≥70% Retired → Live Next-Gen Environments",
         "pairs": pairs,
     }
 
@@ -858,6 +907,453 @@ def _build_p1_benchmarks_block(
     }
 
 
+def _build_p3_benchmarks_block(
+    *,
+    terminal_bench_data: Optional[Mapping[str, Any]],
+    osworld_v2_data: Optional[Mapping[str, Any]],
+    kernelbench_data: Optional[Mapping[str, Any]],
+    cybergym_data: Optional[Mapping[str, Any]],
+    generational_anchors_data: Optional[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Assemble compact, strictly anonymized per-source summaries for P3 rolling 2026 H2 sources."""
+    sources: dict[str, dict[str, Any]] = {}
+    active_count = 0
+
+    def _is_active(d: Optional[Mapping[str, Any]]) -> bool:
+        return isinstance(d, Mapping) and d.get("status") in ("ok", "degraded_fallback")
+
+    if isinstance(terminal_bench_data, Mapping):
+        if _is_active(terminal_bench_data):
+            active_count += 1
+        sources["terminal_bench"] = {
+            **{k: v for k, v in terminal_bench_data.items() if k != "frontier_points"},
+            "frontier_points": _compact_frontier_points(terminal_bench_data.get("frontier_points"), 16),
+        }
+
+    if isinstance(osworld_v2_data, Mapping):
+        if _is_active(osworld_v2_data):
+            active_count += 1
+        sources["osworld_v2"] = dict(osworld_v2_data)
+
+    if isinstance(kernelbench_data, Mapping):
+        if _is_active(kernelbench_data):
+            active_count += 1
+        sources["kernelbench"] = {
+            **{k: v for k, v in kernelbench_data.items() if k != "frontier_points"},
+            "frontier_points": _compact_frontier_points(kernelbench_data.get("frontier_points"), 16),
+        }
+
+    if isinstance(cybergym_data, Mapping):
+        if _is_active(cybergym_data):
+            active_count += 1
+        sources["cybergym"] = {
+            **{k: v for k, v in cybergym_data.items() if k != "tracks"},
+            "tracks": [
+                {
+                    **{k: v for k, v in t.items() if k != "frontier_points"},
+                    "frontier_points": _compact_frontier_points(t.get("frontier_points"), 16),
+                }
+                for t in (cybergym_data.get("tracks") or [])
+                if isinstance(t, Mapping)
+            ],
+        }
+
+    if isinstance(generational_anchors_data, Mapping):
+        if _is_active(generational_anchors_data):
+            active_count += 1
+        sources["generational_anchors"] = dict(generational_anchors_data)
+
+    return {
+        "configured_sources_count": 5,
+        "active_sources_count": active_count,
+        "sources": sources,
+    }
+
+
+def _build_generational_swimlanes(
+    *,
+    epoch_data: Mapping[str, Any],
+    swebench_data: Mapping[str, Any],
+    eee_data: Optional[Mapping[str, Any]],
+    tau_bench_data: Optional[Mapping[str, Any]],
+    terminal_bench_data: Optional[Mapping[str, Any]],
+    osworld_v2_data: Optional[Mapping[str, Any]],
+    kernelbench_data: Optional[Mapping[str, Any]],
+    cybergym_data: Optional[Mapping[str, Any]],
+    generational_anchors_data: Optional[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Build 4 core-track 'Legacy ≥70% Retired -> Next-Gen Baton' generational swimlanes."""
+    anchors = (
+        generational_anchors_data.get("anchors")
+        if isinstance(generational_anchors_data, Mapping) and isinstance(generational_anchors_data.get("anchors"), Mapping)
+        else {}
+    )
+    extra_by_file = {
+        str(x.get("file") or ""): x
+        for x in (epoch_data.get("frontier_extra_benchmarks") or [])
+        if isinstance(x, Mapping)
+    }
+    edi_by_file = {
+        str(x.get("file") or ""): x
+        for x in (epoch_data.get("edi_benchmarks") or [])
+        if isinstance(x, Mapping)
+    }
+    eee_by_id = {
+        str(b.get("id") or ""): b
+        for b in ((eee_data or {}).get("benchmarks") or [])
+        if isinstance(b, Mapping)
+    }
+    tau_by_id = {
+        str(t.get("id") or ""): t
+        for t in ((tau_bench_data or {}).get("tracks") or [])
+        if isinstance(t, Mapping)
+    }
+    tau_decay = (tau_bench_data or {}).get("consistency_decay") or {}
+    cg_by_id = {
+        str(t.get("id") or ""): t
+        for t in ((cybergym_data or {}).get("tracks") or [])
+        if isinstance(t, Mapping)
+    }
+
+    def _band_of(val: Optional[float]) -> str:
+        if val is None:
+            return "unknown"
+        if float(val) < SATURATION_LOW_MAX_PCT:
+            return "low_saturation"
+        if float(val) < SATURATION_CLIMBING_MAX_PCT:
+            return "climbing"
+        if float(val) < SATURATION_THRESHOLD_PCT:
+            return "warning"
+        return "near_saturated"
+
+    lanes: list[dict[str, Any]] = []
+
+    # ── Lane 1: Coding / Terminal ──
+    coding_legacy: list[dict[str, Any]] = []
+    if swebench_data.get("peak_sota") is not None:
+        swe_dt = swebench_data.get("last_submission_date") or swebench_data.get("peak_date") or ""
+        coding_legacy.append(
+            {
+                "name": "SWE-bench Verified",
+                "sota_pct": round(float(swebench_data["peak_sota"]), 1),
+                "sota_display": f"{float(swebench_data['peak_sota']):.1f}%",
+                "updated_date": swe_dt,
+                "status": "contaminated_retired",
+                "tag_zh": "污染退役",
+                "tag_en": "Contaminated · Retired",
+            }
+        )
+    swe_rb = anchors.get("swe_rebench_v2")
+    if isinstance(swe_rb, Mapping) and swe_rb.get("peak_sota") is not None:
+        coding_legacy.append(
+            {
+                "name": "SWE-rebench V2",
+                "sota_pct": round(float(swe_rb["peak_sota"]), 1),
+                "sota_display": f"{float(swe_rb['peak_sota']):.1f}%",
+                "updated_date": str(swe_rb.get("latest_date") or ""),
+                "status": "static_ceiling",
+                "tag_zh": "全语言过线",
+                "tag_en": "All Langs ≥70%",
+            }
+        )
+    coding_next: list[dict[str, Any]] = []
+    if isinstance(terminal_bench_data, Mapping) and terminal_bench_data.get("peak_sota") is not None:
+        tb_single = float(terminal_bench_data.get("single_model_peak_sota") or terminal_bench_data["peak_sota"])
+        tb_router = terminal_bench_data.get("router_peak_sota")
+        tb_name = str(terminal_bench_data.get("display_name") or "Terminal-Bench")
+        tb_dt = str(terminal_bench_data.get("latest_eval_date") or "")
+        tb_tag_zh = (
+            f"临线 · 路由 {float(tb_router):.1f}% 已破 70%"
+            if (tb_router is not None and float(tb_router) >= 70.0)
+            else "临线警戒"
+        )
+        tb_tag_en = (
+            f"Warning · Router {float(tb_router):.1f}% >70%"
+            if (tb_router is not None and float(tb_router) >= 70.0)
+            else "Pre-Sat Warning"
+        )
+        coding_next.append(
+            {
+                "name": tb_name,
+                "sota_pct": round(tb_single, 1),
+                "sota_display": f"{tb_single:.1f}%",
+                "updated_date": tb_dt,
+                "band": _band_of(tb_single),
+                "tag_zh": tb_tag_zh,
+                "tag_en": tb_tag_en,
+            }
+        )
+    if coding_legacy and coding_next:
+        lanes.append(
+            {
+                "id": "coding_terminal",
+                "index": "01",
+                "track_zh": "Coding / Terminal",
+                "track_en": "Coding / Terminal",
+                "sub_zh": "软件工程与终端运维",
+                "sub_en": "SWE & Terminal Agents",
+                "legacy": coding_legacy,
+                "next_gen": coding_next,
+            }
+        )
+
+    # ── Lane 2: OS / CUA ──
+    os_legacy: list[dict[str, Any]] = []
+    aw = anchors.get("androidworld")
+    if isinstance(aw, Mapping) and aw.get("peak_sota") is not None:
+        os_legacy.append(
+            {
+                "name": "AndroidWorld",
+                "sota_pct": round(float(aw["peak_sota"]), 1),
+                "sota_display": f"{float(aw['peak_sota']):.0f}%",
+                "updated_date": str(aw.get("latest_date") or ""),
+                "status": "archived",
+                "tag_zh": "100% 封榜",
+                "tag_en": "100% Archived",
+            }
+        )
+    osw_v1 = eee_by_id.get("eee_osworld_verified") or extra_by_file.get("os_world_external.csv") or {}
+    if osw_v1.get("peak_sota") is not None:
+        os_legacy.append(
+            {
+                "name": "OSWorld v1",
+                "sota_pct": round(float(osw_v1["peak_sota"]), 1),
+                "sota_display": f"{float(osw_v1['peak_sota']):.1f}%",
+                "updated_date": str(osw_v1.get("latest_date") or osw_v1.get("latest_eval_date") or ""),
+                "status": "static_ceiling",
+                "tag_zh": "旧代见顶",
+                "tag_en": "v1 Saturated",
+            }
+        )
+    os_next: list[dict[str, Any]] = []
+    if isinstance(osworld_v2_data, Mapping) and osworld_v2_data.get("peak_sota") is not None:
+        osw2_s = float(osworld_v2_data["peak_sota"])
+        osw2_p = osworld_v2_data.get("peak_partial_score")
+        os_next.append(
+            {
+                "name": str(osworld_v2_data.get("display_name") or "OSWorld-V2"),
+                "sota_pct": round(osw2_s, 1),
+                "sota_display": f"{osw2_s:.1f}%",
+                "updated_date": str(osworld_v2_data.get("latest_eval_date") or ""),
+                "band": _band_of(osw2_s),
+                "tag_zh": f"全量爬坡 · 部分分 {float(osw2_p):.1f}%" if osw2_p is not None else "全量爬坡",
+                "tag_en": f"Full climb · partial {float(osw2_p):.1f}%" if osw2_p is not None else "Full Climb",
+            }
+        )
+    cua = eee_by_id.get("eee_cua_bench")
+    if isinstance(cua, Mapping) and cua.get("peak_sota") is not None:
+        cua_s = float(cua["peak_sota"])
+        os_next.append(
+            {
+                "name": "CUA-Bench",
+                "sota_pct": round(cua_s, 1),
+                "sota_display": f"{cua_s:.1f}%",
+                "updated_date": str(cua.get("latest_date") or ""),
+                "band": _band_of(cua_s),
+                "tag_zh": "<40% 蓝海",
+                "tag_en": "<40% Blue Ocean",
+            }
+        )
+    if os_legacy and os_next:
+        lanes.append(
+            {
+                "id": "os_cua",
+                "index": "02",
+                "track_zh": "OS / CUA",
+                "track_en": "OS / CUA",
+                "sub_zh": "桌面与移动操作系统操控",
+                "sub_en": "Desktop & Mobile Computer Use",
+                "legacy": os_legacy,
+                "next_gen": os_next,
+            }
+        )
+
+    # ── Lane 3: Enterprise / Voice / Tool ──
+    ent_legacy: list[dict[str, Any]] = []
+    mcp = anchors.get("mcpmark_verified")
+    if isinstance(mcp, Mapping) and mcp.get("peak_sota") is not None:
+        ent_legacy.append(
+            {
+                "name": "MCPMark Verified",
+                "sota_pct": round(float(mcp["peak_sota"]), 1),
+                "sota_display": f"{float(mcp['peak_sota']):.1f}%",
+                "updated_date": str(mcp.get("latest_date") or ""),
+                "status": "static_ceiling",
+                "tag_zh": "全员 ≥70%",
+                "tag_en": "Saturated",
+            }
+        )
+    t2 = tau_by_id.get("tau2_core_text")
+    if t2 and t2.get("peak_sota") is not None:
+        ent_legacy.append(
+            {
+                "name": "τ² Core",
+                "sota_pct": round(float(t2["peak_sota"]), 1),
+                "sota_display": f"{float(t2['peak_sota']):.1f}%",
+                "updated_date": str(t2.get("latest_date") or ""),
+                "status": "static_ceiling",
+                "tag_zh": "文本三域饱和",
+                "tag_en": "Text Core Sat.",
+            }
+        )
+    tv1 = tau_by_id.get("tau_voice_v1")
+    if tv1 and tv1.get("peak_sota") is not None:
+        ent_legacy.append(
+            {
+                "name": "τ-Voice Core",
+                "sota_pct": round(float(tv1["peak_sota"]), 1),
+                "sota_display": f"{float(tv1['peak_sota']):.1f}%",
+                "updated_date": str(tv1.get("latest_date") or ""),
+                "status": "static_ceiling",
+                "tag_zh": "常规语音饱和",
+                "tag_en": "Voice Core Sat.",
+            }
+        )
+    def _fmt1(val: float) -> str:
+        return f"{float(val) + 1e-9:.1f}%"
+
+    ent_next: list[dict[str, Any]] = []
+    t3_sm = tau_by_id.get("tau3_banking_single_model")
+    if t3_sm and t3_sm.get("peak_sota") is not None:
+        sm_s = float(t3_sm["peak_sota"])
+        p4_v = (tau_decay.get("tau3_banking_knowledge") or {}).get("best_pass_4")
+        ent_next.append(
+            {
+                "name": "τ³-Banking (Single-Model)",
+                "name_zh": "τ³-Banking 单模型",
+                "sota_pct": round(sm_s, 2),
+                "sota_display": _fmt1(sm_s),
+                "updated_date": str(t3_sm.get("latest_date") or ""),
+                "band": _band_of(sm_s),
+                "tag_zh": f"pass⁴ {_fmt1(float(p4_v))}（<40%）" if p4_v is not None else "单模型爬坡",
+                "tag_en": f"pass⁴ {_fmt1(float(p4_v))} (<40%)" if p4_v is not None else "Single-Model",
+            }
+        )
+    tv2_bk = tau_by_id.get("tau_voice_v2_banking_knowledge") or tau_by_id.get("tau_voice_banking_knowledge")
+    if tv2_bk and tv2_bk.get("peak_sota") is not None:
+        v2_s = float(tv2_bk["peak_sota"])
+        v2_en = tv2_bk.get("en_peak_sota")
+        ent_next.append(
+            {
+                "name": "τ-Voice v2 Banking",
+                "sota_pct": round(v2_s, 1),
+                "sota_display": f"{v2_s:.1f}%",
+                "updated_date": str(tv2_bk.get("latest_date") or ""),
+                "band": _band_of(v2_s),
+                "tag_zh": f"6 语种 · 英文 {float(v2_en):.1f}%" if v2_en is not None else "语音银行合规",
+                "tag_en": f"6-lang · EN {float(v2_en):.1f}%" if v2_en is not None else "Voice Banking",
+            }
+        )
+    if ent_legacy and ent_next:
+        lanes.append(
+            {
+                "id": "enterprise_voice_tool",
+                "index": "03",
+                "track_zh": "Enterprise / Voice / Tool",
+                "track_en": "Enterprise / Voice / Tool",
+                "sub_zh": "企业合规、多语语音与工具链",
+                "sub_en": "Enterprise Policy, Voice & MCP Tools",
+                "legacy": ent_legacy,
+                "next_gen": ent_next,
+            }
+        )
+
+    # ── Lane 4: Math / Systems / Security ──
+    math_legacy: list[dict[str, Any]] = []
+    gpqa = extra_by_file.get("gpqa_diamond.csv") or edi_by_file.get("gpqa_diamond.csv") or eee_by_id.get("eee_gpqa_diamond")
+    if isinstance(gpqa, Mapping) and gpqa.get("peak_sota") is not None:
+        math_legacy.append(
+            {
+                "name": "GPQA Diamond",
+                "sota_pct": round(float(gpqa["peak_sota"]), 1),
+                "sota_display": f"{float(gpqa['peak_sota']):.1f}%",
+                "updated_date": str(gpqa.get("latest_eval_date") or gpqa.get("latest_date") or ""),
+                "status": "static_ceiling",
+                "tag_zh": "静态 QA 见顶",
+                "tag_en": "Static QA Ceiling",
+            }
+        )
+    fm_t13 = extra_by_file.get("frontiermath_tiers_1_3_v2.csv")
+    fm_t4 = extra_by_file.get("frontiermath_tier_4_v2.csv") or edi_by_file.get("frontiermath_tier_4_v2.csv")
+    if isinstance(fm_t4, Mapping) and fm_t4.get("peak_sota") is not None:
+        t4_s = float(fm_t4["peak_sota"])
+        t13_s = float(fm_t13["peak_sota"]) if (isinstance(fm_t13, Mapping) and fm_t13.get("peak_sota") is not None) else None
+        fm_disp = f"{t4_s:.0f}%" if abs(t4_s - round(t4_s)) < 0.05 else f"{t4_s:.1f}%"
+        math_legacy.append(
+            {
+                "name": "FrontierMath T1–4",
+                "sota_pct": round(t4_s, 1),
+                "sota_display": fm_disp,
+                "updated_date": str(fm_t4.get("latest_eval_date") or ""),
+                "status": "static_ceiling",
+                "tag_zh": f"T1–3 {t13_s + 1e-9:.1f}% · T4 全破" if t13_s is not None else "全阶打穿",
+                "tag_en": f"T1–3 {t13_s + 1e-9:.1f}% · T4 {fm_disp}" if t13_s is not None else "All Tiers ≥70%",
+            }
+        )
+    math_next: list[dict[str, Any]] = []
+    erdos = extra_by_file.get("frontiermath_erdos.csv")
+    if isinstance(erdos, Mapping) and erdos.get("peak_sota") is not None:
+        e_s = float(erdos["peak_sota"])
+        math_next.append(
+            {
+                "name": "FrontierMath Erdős",
+                "sota_pct": round(e_s, 1),
+                "sota_display": f"{e_s:.1f}%",
+                "updated_date": str(erdos.get("latest_eval_date") or ""),
+                "band": _band_of(e_s),
+                "tag_zh": "开放难题蓝海",
+                "tag_en": "Open Problems",
+            }
+        )
+    if isinstance(kernelbench_data, Mapping) and kernelbench_data.get("peak_sota") is not None:
+        kb_s = float(kernelbench_data["peak_sota"])
+        math_next.append(
+            {
+                "name": "KernelBench Roofline",
+                "sota_pct": round(kb_s, 1),
+                "sota_display": f"{kb_s:.1f}%",
+                "updated_date": str(kernelbench_data.get("latest_eval_date") or ""),
+                "band": _band_of(kb_s),
+                "tag_zh": "GPU 绝对利用率",
+                "tag_en": "GPU Roofline %",
+            }
+        )
+    cbg = cg_by_id.get("cybergym_cyberbingym")
+    if isinstance(cbg, Mapping) and cbg.get("peak_sota") is not None:
+        cbg_s = float(cbg["peak_sota"])
+        math_next.append(
+            {
+                "name": "CyberBinGym",
+                "sota_pct": round(cbg_s, 1),
+                "sota_display": f"{cbg_s:.1f}%",
+                "updated_date": str(cbg.get("latest_date") or ""),
+                "band": _band_of(cbg_s),
+                "tag_zh": "二进制安全蓝海",
+                "tag_en": "Binary Security",
+            }
+        )
+    if math_legacy and math_next:
+        lanes.append(
+            {
+                "id": "math_systems_security",
+                "index": "04",
+                "track_zh": "Math / Systems / Security",
+                "track_en": "Math / Systems / Security",
+                "sub_zh": "前沿数学、GPU 算子与安全攻防",
+                "sub_en": "Frontier Math, GPU Systems & Security",
+                "legacy": math_legacy,
+                "next_gen": math_next,
+            }
+        )
+
+    return {
+        "title_zh": "核心赛道代际接棒谱系：旧代 ≥70% 退役 → 新代活源接棒",
+        "title_en": "Core-Track Generational Baton-Pass: Legacy ≥70% Retired → Next-Gen Active",
+        "lanes_count": len(lanes),
+        "lanes": lanes,
+    }
+
+
 def _build_generational_compression(
     arc_prize_data: Optional[Mapping[str, Any]],
     tau_bench_data: Optional[Mapping[str, Any]],
@@ -910,14 +1406,18 @@ def _build_generational_compression(
         decay = tau_bench_data.get("consistency_decay") or {}
         pairs: list[dict[str, Any]] = []
         t2 = by_id.get("tau2_core_text")
-        t3 = by_id.get("tau3_banking_knowledge")
+        t3 = by_id.get("tau3_banking_single_model") or by_id.get("tau3_banking_knowledge")
         if t2 and t3:
             pairs.append(
                 {
                     "id": "tau_text_to_knowledge",
                     "modality": "text",
-                    "title_zh": "文本客服三域 → 银行合规知识检索",
-                    "title_en": "Text Core Domains → Banking Knowledge Retrieval",
+                    "title_zh": "文本客服三域 → τ³ 银行合规知识检索（单模型口径）"
+                    if t3.get("id") == "tau3_banking_single_model"
+                    else "文本客服三域 → 银行合规知识检索",
+                    "title_en": "Text Core Domains → τ³ Banking Knowledge (Single-Model)"
+                    if t3.get("id") == "tau3_banking_single_model"
+                    else "Text Core Domains → Banking Knowledge Retrieval",
                     "legacy_name": t2.get("name"),
                     "legacy_sota": t2.get("peak_sota"),
                     "legacy_quadrant": t2.get("quadrant"),
@@ -927,17 +1427,24 @@ def _build_generational_compression(
                     "next_quadrant": t3.get("quadrant"),
                     "next_months_50_to_70": t3.get("months_50_to_70"),
                     "next_slope_3m_pp": t3.get("slope_3m_pp"),
+                    "next_note_zh": t3.get("note_zh") or "",
+                    "next_note_en": t3.get("note_en") or "",
                 }
             )
         tv1 = by_id.get("tau_voice_v1")
-        tvbk = by_id.get("tau_voice_banking_knowledge")
+        tvbk = by_id.get("tau_voice_v2_banking_knowledge") or by_id.get("tau_voice_banking_knowledge")
         if tv1 and tvbk:
+            is_v2 = tvbk.get("id") == "tau_voice_v2_banking_knowledge"
             pairs.append(
                 {
                     "id": "tau_voice_to_banking",
                     "modality": "voice",
-                    "title_zh": "τ-Voice 常规语音 → 语音银行知识（低饱和新窗口）",
-                    "title_en": "τ-Voice Core → Voice Banking Knowledge (Low-Saturation Window)",
+                    "title_zh": "τ-Voice 常规语音 → τ-Voice v2 语音银行知识（6 语种新爬坡）"
+                    if is_v2
+                    else "τ-Voice 常规语音 → 语音银行知识（低饱和新窗口）",
+                    "title_en": "τ-Voice Core → τ-Voice v2 Banking Knowledge (6-Lang Climb)"
+                    if is_v2
+                    else "τ-Voice Core → Voice Banking Knowledge (Low-Saturation Window)",
                     "legacy_name": tv1.get("name"),
                     "legacy_sota": tv1.get("peak_sota"),
                     "legacy_quadrant": tv1.get("quadrant"),
@@ -947,12 +1454,14 @@ def _build_generational_compression(
                     "next_quadrant": tvbk.get("quadrant"),
                     "next_months_50_to_70": tvbk.get("months_50_to_70"),
                     "next_slope_3m_pp": tvbk.get("slope_3m_pp"),
+                    "next_note_zh": tvbk.get("note_zh") or "",
+                    "next_note_en": tvbk.get("note_en") or "",
                 }
             )
         if pairs:
             out["tau_family"] = {
                 "family_id": "tau_family",
-                "title_zh": "τ-bench 代际与模态分化：已饱和常规流 vs 低饱和新窗口",
+                "title_zh": "τ-bench 代际与模态分化：已饱和常规流 vs 爬坡新窗口",
                 "title_en": "τ-bench Split: Saturated Core Flows vs. Emerging Windows",
                 "pairs": pairs,
                 "consistency_decay": decay,
@@ -972,21 +1481,29 @@ def _build_saturation_quadrants(
     livebench_data: Optional[Mapping[str, Any]],
     tau_bench_data: Optional[Mapping[str, Any]],
     lmarena_data: Optional[Mapping[str, Any]],
+    terminal_bench_data: Optional[Mapping[str, Any]] = None,
+    osworld_v2_data: Optional[Mapping[str, Any]] = None,
+    kernelbench_data: Optional[Mapping[str, Any]] = None,
+    cybergym_data: Optional[Mapping[str, Any]] = None,
+    generational_anchors_data: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Group unified percentage benchmarks into 4 decision bands + rolling live benchmarks.
+    """Group unified percentage benchmarks into 4 decision bands + rolling live + stale pending retest.
 
     Bands:
-      - ``low_saturation`` (<40%): priority next-gen bets (with L0/L1 demand link & durability tag)
-      - ``climbing`` (40%–60%): actionable climbing band
-      - ``warning`` (60%–70%): pre-saturation warning (<2 mo production cycle; stop new projects)
-      - ``near_saturated`` (>=70%): static/retired retreat pool (with ``static_ceiling`` / ``contaminated_retired``)
+      - ``low_saturation`` (<40%): true 2026 H2 priority bets (FrontierMath Erdős, KernelBench Roofline,
+        CyberBinGym, CUA-Bench, MazeBench, HLAB Legal; stale spring CL-bench explicitly excluded!)
+      - ``climbing`` (40%–60%): actionable climbing band (OSWorld-V2 v2.1, τ-Voice v2 Banking, ExploitGym,
+        τ³-Banking single-model, PostTrainBench, RLI, FrontierCode, WeirdML v3)
+      - ``warning`` (60%–70%): pre-saturation warning (rolling Terminal-Bench single-model vs router >70%,
+        FrontierSWE, Finance Agent, SciCode, SpireClimb, MedCode)
+      - ``near_saturated`` (>=70%): static/retired retreat pool (SWE-bench Verified, SWE-rebench V2,
+        AndroidWorld 100% archived, MCPMark Verified, GPQA, ARC-AGI-1/2/3, τ² Core, τ-Voice Core, etc.)
       - ``rolling_live``: continuously refreshed LiveBench 2.0 (excluded from static retreat pool)
-
-    LMArena WebDev Elo is completely removed from ``arena_corroboration``; only LMArena Agent
-    percentage task-success slope reference is preserved separately.
+      - ``stale_pending_retest``: downgraded Spring/Summer benchmarks missing 2026 H2 flagships (CL-bench)
     """
     pct_items: list[dict[str, Any]] = []
     rolling_live_items: list[dict[str, Any]] = []
+    stale_pending_items: list[dict[str, Any]] = []
     seen_names: set[str] = set()
 
     ats_domains = {
@@ -1122,38 +1639,161 @@ def _build_saturation_quadrants(
             }
         )
 
+    # 0. P3 2026 H2 first-party rolling live sources (added first so they supersede lagged third-party mirrors)
+    has_live_tb = (
+        isinstance(terminal_bench_data, Mapping)
+        and terminal_bench_data.get("status") in ("ok", "degraded_fallback")
+        and terminal_bench_data.get("peak_sota") is not None
+    )
+    if has_live_tb:
+        _add_pct_item(
+            item_id="terminal_bench_rolling",
+            name=str(terminal_bench_data.get("display_name") or "Terminal-Bench"),
+            source_id="terminal_bench",
+            source_label="Terminal-Bench / Harbor",
+            track_zh="终端运维 Agent",
+            track_en="Terminal Agent",
+            peak_sota=terminal_bench_data.get("single_model_peak_sota") or terminal_bench_data.get("peak_sota"),
+            slope_3m_pp=terminal_bench_data.get("slope_3m_pp"),
+            months_50_to_70=terminal_bench_data.get("months_50_to_70"),
+            latest_date=terminal_bench_data.get("latest_eval_date"),
+            stderr_pct=terminal_bench_data.get("single_model_ci95_half_width"),
+            cost_summary=terminal_bench_data.get("cost_summary"),
+            demand_key="coding_swe",
+            note_zh=str(terminal_bench_data.get("note_zh") or ""),
+            note_en=str(terminal_bench_data.get("note_en") or ""),
+        )
+
+    has_live_osw2 = (
+        isinstance(osworld_v2_data, Mapping)
+        and osworld_v2_data.get("status") in ("ok", "degraded_fallback")
+        and osworld_v2_data.get("peak_sota") is not None
+    )
+    if has_live_osw2:
+        _add_pct_item(
+            item_id="osworld_v2_rolling",
+            name=str(osworld_v2_data.get("display_name") or "OSWorld-V2"),
+            source_id="osworld_v2",
+            source_label="OSWorld-V2 Official",
+            track_zh="真实桌面 OS 环境",
+            track_en="Real Desktop OS Env",
+            peak_sota=osworld_v2_data.get("peak_sota"),
+            latest_date=osworld_v2_data.get("latest_eval_date"),
+            cost_summary=osworld_v2_data.get("cost_summary"),
+            demand_key="agent_env",
+            note_zh=str(osworld_v2_data.get("note_zh") or ""),
+            note_en=str(osworld_v2_data.get("note_en") or ""),
+        )
+
+    if (
+        isinstance(kernelbench_data, Mapping)
+        and kernelbench_data.get("status") in ("ok", "degraded_fallback")
+        and kernelbench_data.get("peak_sota") is not None
+    ):
+        _add_pct_item(
+            item_id="kernelbench_roofline",
+            name=str(kernelbench_data.get("display_name") or "KernelBench (Roofline)"),
+            source_id="kernelbench",
+            source_label="KernelBench",
+            track_zh="GPU 算子硬件优化",
+            track_en="GPU Kernel Roofline",
+            peak_sota=kernelbench_data.get("peak_sota"),
+            slope_3m_pp=kernelbench_data.get("slope_3m_pp"),
+            latest_date=kernelbench_data.get("latest_eval_date"),
+            demand_key="coding_swe",
+            note_zh=str(kernelbench_data.get("note_zh") or ""),
+            note_en=str(kernelbench_data.get("note_en") or ""),
+        )
+
+    if isinstance(cybergym_data, Mapping) and cybergym_data.get("status") in ("ok", "degraded_fallback"):
+        for t in cybergym_data.get("tracks") or []:
+            if not isinstance(t, Mapping) or t.get("peak_sota") is None:
+                continue
+            _add_pct_item(
+                item_id=str(t.get("id") or ""),
+                name=str(t.get("name") or ""),
+                source_id="cybergym",
+                source_label="CyberGym",
+                track_zh=str(t.get("track_zh") or "网络安全攻防"),
+                track_en=str(t.get("track_en") or "Cyber Security"),
+                peak_sota=t.get("peak_sota"),
+                slope_3m_pp=t.get("slope_3m_pp"),
+                latest_date=t.get("latest_date"),
+                cost_summary=t.get("cost_summary"),
+                demand_key="safety_memory",
+                note_zh=str(t.get("note_zh") or ""),
+                note_en=str(t.get("note_en") or ""),
+            )
+
     # 1. Every Eval Ever curated benchmarks (CC BY 4.0)
     eee_demand_map = {
         "eee_cua_bench": "agent_env",
         "eee_hlab_legal": "legal",
         "eee_finance_agent": "enterprise_work",
     }
+    extra_by_file = {
+        str(x.get("file") or ""): x
+        for x in ((epoch_data or {}).get("frontier_extra_benchmarks") or [])
+        if isinstance(x, Mapping)
+    }
     if isinstance(eee_data, Mapping):
         for b in eee_data.get("benchmarks") or []:
             if not isinstance(b, Mapping):
                 continue
             bid = str(b.get("id") or "")
+            # Supersede stale EEE Terminal-Bench 4.0 when rolling first-party Terminal-Bench is active
+            if bid == "eee_terminal_bench_4" and has_live_tb:
+                continue
+            peak_val = b.get("peak_sota")
+            latest_d = b.get("latest_date")
+            src_label = "Every Eval Ever"
+            if bid == "eee_gpqa_diamond" and isinstance(extra_by_file.get("gpqa_diamond.csv"), Mapping):
+                ep_gpqa = extra_by_file["gpqa_diamond.csv"]
+                if ep_gpqa.get("peak_sota") is not None and float(ep_gpqa["peak_sota"]) > float(peak_val or 0.0):
+                    peak_val = ep_gpqa["peak_sota"]
+                    latest_d = ep_gpqa.get("latest_eval_date") or latest_d
+                    src_label = "Epoch AI"
             _add_pct_item(
                 item_id=bid,
                 name=str(b.get("name") or ""),
                 source_id="every_eval_ever",
-                source_label="Every Eval Ever",
+                source_label=src_label,
                 track_zh=str(b.get("track_zh") or ""),
                 track_en=str(b.get("track_en") or ""),
-                peak_sota=b.get("peak_sota"),
+                peak_sota=peak_val,
                 slope_3m_pp=b.get("slope_3m_pp"),
                 months_50_to_70=b.get("months_50_to_70"),
-                latest_date=b.get("latest_date"),
+                latest_date=latest_d,
                 demand_key=eee_demand_map.get(bid, ""),
             )
 
-    # 2. Epoch AI frontier environments & high-difficulty benchmarks (fills <40% & 40%-70% gaps!)
+    # 2. Epoch AI frontier environments, FrontierMath Erdős (<40% true blue ocean) & CL-bench demotion
+    erdos = extra_by_file.get("frontiermath_erdos.csv")
+    if isinstance(erdos, Mapping) and erdos.get("peak_sota") is not None:
+        _add_pct_item(
+            item_id="epoch_frontiermath_erdos",
+            name="FrontierMath Erdős",
+            source_id="epoch_ai",
+            source_label="Epoch AI",
+            track_zh="前沿开放数学研究",
+            track_en="Frontier Open Math",
+            peak_sota=erdos.get("peak_sota"),
+            latest_date=erdos.get("latest_eval_date"),
+            stderr_pct=erdos.get("peak_stderr"),
+            demand_key="eval_bench",
+            note_zh="Epoch 自建开放难题真蓝海",
+            note_en="Epoch-authored open math frontier",
+        )
+
     edi_by_file = {
         str(x.get("file") or ""): x
         for x in ((epoch_data or {}).get("edi_benchmarks") or [])
         if isinstance(x, Mapping)
     }
     for spec in _EPOCH_RADAR_SPECS:
+        # Supersede lagged Epoch OSWorld 2.0 (31.4% July) when first-party rolling OSWorld-V2 is active
+        if spec["file"] == "osworld_2_external.csv" and has_live_osw2:
+            continue
         ep = edi_by_file.get(spec["file"])
         if not ep:
             continue
@@ -1176,7 +1816,30 @@ def _build_saturation_quadrants(
             demand_key=spec["demand_key"],
         )
 
-    # 3. SWE-bench Verified (explicitly labeled contaminated_retired in >=70% retreat pool)
+    # Demote CL-bench / CL-bench Life (stalled on Spring/Summer models, missing 2026 H2 flagships)
+    for spec in _EPOCH_STALE_PENDING_SPECS:
+        ep = edi_by_file.get(spec["file"])
+        if not ep or ep.get("peak_sota") is None:
+            continue
+        stale_pending_items.append(
+            {
+                "id": spec["id"],
+                "name": spec["name"],
+                "source_id": "epoch_ai",
+                "source_label": "Epoch AI",
+                "track_zh": spec["track_zh"],
+                "track_en": spec["track_en"],
+                "peak_sota": round(float(ep["peak_sota"]), 2),
+                "latest_date": ep.get("latest_eval_date"),
+                "edi_slope": ep.get("edi_slope"),
+                "status_tag_zh": "缺 2026 H2 旗舰·待复测",
+                "status_tag_en": "Missing 2026 H2 Flagships · Pending Retest",
+                "note_zh": f"最新仅测至 {ep.get('latest_eval_date') or '2026 春夏'} 旧模型，已移出核心 <40% 押注",
+                "note_en": f"Last scored {ep.get('latest_eval_date') or 'Spring 2026'} (no H2 flagships); removed from core <40% bets",
+            }
+        )
+
+    # 3. SWE-bench Verified + Live Saturated Anchors (SWE-rebench V2 / AndroidWorld / MCPMark Verified)
     if isinstance(swebench_data, Mapping) and swebench_data.get("peak_sota") is not None:
         swe_last = swebench_data.get("last_submission_date") or "2026-02-26"
         _add_pct_item(
@@ -1193,6 +1856,31 @@ def _build_saturation_quadrants(
             note_zh=f"自 {swe_last} 停更 · 公开污染与测试缺陷退役",
             note_en=f"Stalled since {swe_last} · contamination & test defects",
         )
+
+    if isinstance(generational_anchors_data, Mapping):
+        anchors_map = generational_anchors_data.get("anchors") or {}
+        anchor_tracks = {
+            "swe_rebench_v2": ("多语言去污染 SWE", "Decontaminated Multi-Lang SWE", "SWE-rebench V2"),
+            "androidworld": ("移动端 OS Agent", "Mobile OS Agent", "AndroidWorld"),
+            "mcpmark_verified": ("MCP 工具执行链", "MCP Tool-Use Suite", "MCPMark Verified"),
+        }
+        for akey, (t_zh, t_en, src_lbl) in anchor_tracks.items():
+            aobj = anchors_map.get(akey)
+            if not isinstance(aobj, Mapping) or aobj.get("peak_sota") is None:
+                continue
+            _add_pct_item(
+                item_id=akey,
+                name=str(aobj.get("name") or src_lbl),
+                source_id=akey,
+                source_label=src_lbl,
+                track_zh=t_zh,
+                track_en=t_en,
+                peak_sota=aobj.get("peak_sota"),
+                latest_date=aobj.get("latest_date"),
+                retreat_reason=str(aobj.get("retreat_reason") or "static_ceiling"),
+                note_zh=str(aobj.get("note_zh") or ""),
+                note_en=str(aobj.get("note_en") or ""),
+            )
 
     # 4. ARC Prize (v1 / v2 / v3 comparable non-adapter, with per-task cost_summary)
     if isinstance(arc_prize_data, Mapping):
@@ -1266,12 +1954,21 @@ def _build_saturation_quadrants(
                 )
                 break
 
-    # 6. Sierra τ-bench (attach pass^1 -> pass^4 consistency decay + demand links)
+    # 6. Sierra τ-bench (prefer live Voice v2 Banking 40.7% & Single-Model τ³-Banking 55.2% / pass^4 35.1%)
     if isinstance(tau_bench_data, Mapping):
+        tau_tracks_by_id = {
+            str(t.get("id") or ""): t
+            for t in (tau_bench_data.get("tracks") or [])
+            if isinstance(t, Mapping) and t.get("id")
+        }
+        has_v2_bk = "tau_voice_v2_banking_knowledge" in tau_tracks_by_id
+        has_t3_sm = "tau3_banking_single_model" in tau_tracks_by_id
         tau_track_labels = {
             "tau2_core_text": ("文本客服工具流", "Text Tool-Use Agent", ""),
+            "tau3_banking_single_model": ("银行合规检索（单模型）", "Banking Policy (Single-Model)", "enterprise_work"),
             "tau3_banking_knowledge": ("银行合规知识检索", "Banking Policy Retrieval", "enterprise_work"),
             "tau_voice_v1": ("语音交互 Agent", "Voice Agent v1", ""),
+            "tau_voice_v2_banking_knowledge": ("多语语音银行合规", "Multilingual Voice Banking", "voice_banking"),
             "tau_voice_banking_knowledge": ("语音银行合规检索", "Voice Banking Compliance", "voice_banking"),
             "tau_voice_v2_domain": ("语音专域实体", "Voice v2 Entity Domain", ""),
         }
@@ -1282,11 +1979,21 @@ def _build_saturation_quadrants(
             tid = str(t.get("id") or "")
             if tid not in tau_track_labels:
                 continue
+            # Prefer live Voice v2 Banking Knowledge (6-lang 40.7% / EN 37.1%) over legacy v1 English-only
+            if tid == "tau_voice_banking_knowledge" and has_v2_bk:
+                continue
+            # When single-model τ³-Banking is present alongside a custom-system score, keep single-model in
+            # climbing and clearly label the >=70% custom-system record in the retreat pool
+            t_name = str(t.get("name") or "")
+            if tid == "tau3_banking_knowledge" and has_t3_sm:
+                if float(t.get("peak_sota") or 0.0) < SATURATION_THRESHOLD_PCT:
+                    continue
+                t_name = "τ³ Banking Knowledge (Custom System)"
             t_zh, t_en, dkey = tau_track_labels[tid]
             t_decay = t.get("consistency_decay") or decay_map.get(tid)
             _add_pct_item(
                 item_id=tid,
-                name=str(t.get("name") or ""),
+                name=t_name,
                 source_id="tau_bench",
                 source_label="Sierra τ-bench",
                 track_zh=t_zh,
@@ -1297,6 +2004,8 @@ def _build_saturation_quadrants(
                 latest_date=t.get("latest_date"),
                 consistency_decay=t_decay,
                 demand_key=dkey,
+                note_zh=str(t.get("note_zh") or ""),
+                note_en=str(t.get("note_en") or ""),
             )
 
     low_sat = sorted(
@@ -1356,6 +2065,7 @@ def _build_saturation_quadrants(
             "warning": len(warning),
             "near_saturated": len(near_sat),
             "rolling_live": len(rolling_live_items),
+            "stale_pending_retest": len(stale_pending_items),
             "total_pct_benchmarks": len(pct_items) + len(rolling_live_items),
             "arena_corroboration": len(arena_tracks),
         },
@@ -1364,6 +2074,7 @@ def _build_saturation_quadrants(
         "warning": warning,
         "near_saturated": near_sat,
         "rolling_live": rolling_live_items,
+        "stale_pending_retest": stale_pending_items,
         "arena_corroboration": {
             "mix_into_pct_saturation": False,
             "excludes_elo_from_primary_view": True,
@@ -1385,6 +2096,11 @@ def build_halflife_snapshot(
     livebench_data: Optional[Mapping[str, Any]] = None,
     tau_bench_data: Optional[Mapping[str, Any]] = None,
     lmarena_data: Optional[Mapping[str, Any]] = None,
+    terminal_bench_data: Optional[Mapping[str, Any]] = None,
+    osworld_v2_data: Optional[Mapping[str, Any]] = None,
+    kernelbench_data: Optional[Mapping[str, Any]] = None,
+    cybergym_data: Optional[Mapping[str, Any]] = None,
+    generational_anchors_data: Optional[Mapping[str, Any]] = None,
     snapshot_date: Optional[str] = None,
 ) -> dict[str, Any]:
     """Assemble and sanitize the unified cross-repo ``halflife_snapshot.json`` payload."""
@@ -1431,6 +2147,20 @@ def build_halflife_snapshot(
                 "lmarena": "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
             }
         )
+    p3_sources_present = any(
+        x is not None
+        for x in (terminal_bench_data, osworld_v2_data, kernelbench_data, cybergym_data, generational_anchors_data)
+    )
+    if p3_sources_present:
+        source_urls.update(
+            {
+                "terminal_bench": "https://www.tbench.ai/",
+                "osworld_v2": "https://osworld-v2.xlang.ai/",
+                "kernelbench": "https://kernelbench.com/",
+                "cybergym": "https://www.cybergym.io/",
+                "swe_rebench_v2": "https://swe-rebench.com/",
+            }
+        )
 
     latest_eval_candidates = [
         d
@@ -1441,21 +2171,35 @@ def build_halflife_snapshot(
             (livebench_data or {}).get("latest_eval_date"),
             (tau_bench_data or {}).get("latest_eval_date"),
             (lmarena_data or {}).get("latest_eval_date"),
+            (terminal_bench_data or {}).get("latest_eval_date"),
+            (osworld_v2_data or {}).get("latest_eval_date"),
+            (kernelbench_data or {}).get("latest_eval_date"),
+            (cybergym_data or {}).get("latest_eval_date"),
+            (generational_anchors_data or {}).get("latest_eval_date"),
         )
         if d
     ]
     latest_eval_date = max(latest_eval_candidates) if latest_eval_candidates else as_of
 
+    if p3_sources_present:
+        src_attr = (
+            "Epoch AI (CC BY 4.0), SWE-bench, Every Eval Ever (CC BY 4.0), ARC Prize, LiveBench 2.0, "
+            "Sierra τ-bench / τ-Voice v2 (MIT), LMArena Agent, Terminal-Bench (Apache 2.0), "
+            "OSWorld-V2 (Apache 2.0), KernelBench (MIT) & CyberGym (Apache 2.0)"
+        )
+    elif p1_sources_present:
+        src_attr = (
+            "Epoch AI (CC BY 4.0), SWE-bench, Every Eval Ever (CC BY 4.0), ARC Prize, "
+            "LiveBench 2.0, Sierra τ-bench (MIT) & LMArena Agent (CC BY 4.0)"
+        )
+    else:
+        src_attr = "Epoch AI (CC BY 4.0) & SWE-bench Public Leaderboard"
+
     benchmark_block = {
         "status": epoch.get("status", "unavailable"),
         "is_stale_fallback": bool(epoch.get("is_stale_fallback", False)),
         "degrade_reason": str(epoch.get("degrade_reason") or ""),
-        "source_attribution": (
-            "Epoch AI (CC BY 4.0), SWE-bench, Every Eval Ever (CC BY 4.0), ARC Prize, "
-            "LiveBench 2.0, Sierra τ-bench (MIT) & LMArena Agent (CC BY 4.0)"
-            if p1_sources_present
-            else "Epoch AI (CC BY 4.0) & SWE-bench Public Leaderboard"
-        ),
+        "source_attribution": src_attr,
         "source_urls": source_urls,
         "latest_eval_date": latest_eval_date,
         "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
@@ -1470,6 +2214,7 @@ def build_halflife_snapshot(
         "cohorts": list(epoch.get("cohorts") or []),
         "headline_metrics": dict(epoch.get("headline_metrics") or {}),
         "representative_curves": rep_curves,
+        "frontier_extra_benchmarks": list(epoch.get("frontier_extra_benchmarks") or []),
         "track_saturation": list(epoch.get("track_saturation") or []),
         "edi_benchmarks": list(epoch.get("edi_benchmarks") or []),
         "unsaturated_rising": list(epoch.get("unsaturated_rising") or []),
@@ -1485,13 +2230,34 @@ def build_halflife_snapshot(
         tau_bench_data=tau_bench_data,
         lmarena_data=lmarena_data,
     )
+    p3_benchmarks = _build_p3_benchmarks_block(
+        terminal_bench_data=terminal_bench_data,
+        osworld_v2_data=osworld_v2_data,
+        kernelbench_data=kernelbench_data,
+        cybergym_data=cybergym_data,
+        generational_anchors_data=generational_anchors_data,
+    )
     generational_compression = _build_generational_compression(arc_prize_data, tau_bench_data)
+    generational_swimlanes = _build_generational_swimlanes(
+        epoch_data=epoch,
+        swebench_data=swebench,
+        eee_data=eee_data,
+        tau_bench_data=tau_bench_data,
+        terminal_bench_data=terminal_bench_data,
+        osworld_v2_data=osworld_v2_data,
+        kernelbench_data=kernelbench_data,
+        cybergym_data=cybergym_data,
+        generational_anchors_data=generational_anchors_data,
+    )
     environment_rotation = _build_environment_rotation(
         epoch_data=epoch,
         swebench_data=swebench,
         eee_data=eee_data,
+        osworld_v2_data=osworld_v2_data,
+        kernelbench_data=kernelbench_data,
+        cybergym_data=cybergym_data,
     )
-    slope_sota_quadrant = _build_slope_sota_quadrant(epoch)
+    slope_sota_quadrant = _build_slope_sota_quadrant(epoch, osworld_v2_data=osworld_v2_data)
     saturation_quadrants = _build_saturation_quadrants(
         epoch_data=epoch,
         swebench_data=swebench,
@@ -1502,6 +2268,11 @@ def build_halflife_snapshot(
         livebench_data=livebench_data,
         tau_bench_data=tau_bench_data,
         lmarena_data=lmarena_data,
+        terminal_bench_data=terminal_bench_data,
+        osworld_v2_data=osworld_v2_data,
+        kernelbench_data=kernelbench_data,
+        cybergym_data=cybergym_data,
+        generational_anchors_data=generational_anchors_data,
     )
     demand_highlights = _build_demand_highlights(ats, marketplace)
 
@@ -1513,7 +2284,9 @@ def build_halflife_snapshot(
         "scope_note": dict(SCOPE_NOTE),
         "benchmark_saturation": benchmark_block,
         "p1_benchmarks": p1_benchmarks,
+        "p3_benchmarks": p3_benchmarks,
         "slope_sota_quadrant": slope_sota_quadrant,
+        "generational_swimlanes": generational_swimlanes,
         "environment_rotation": environment_rotation,
         "generational_compression": generational_compression,
         "saturation_quadrants": saturation_quadrants,
@@ -1687,6 +2460,22 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
         if rolling_list:
             roll_str = "、".join(f"{x['name']} {x['peak_sota']}%" for x in rolling_list)
             lines.append(f"- **滚动活基准（月度换题，移出静态撤退池）**：{roll_str}")
+        stale_list = quads.get("stale_pending_retest") or []
+        if stale_list:
+            stale_str = "、".join(
+                f"{x['name']} {x['peak_sota']}%（{x.get('status_tag_zh', '缺 2026 H2 旗舰·待复测')}）"
+                for x in stale_list
+            )
+            lines.append(f"- **降级待复测（已移出核心 <40% 押注）**：{stale_str}")
+        swim_lanes = (snapshot.get("generational_swimlanes") or {}).get("lanes") or []
+        if swim_lanes:
+            lines.append("- **核心赛道代际接棒谱系（旧代 ≥70% 退役 → 新代活源）**：")
+            for ln in swim_lanes:
+                leg_s = " / ".join(f"{x['name']} {x['sota_display']}" for x in (ln.get("legacy") or []))
+                nxt_s = " / ".join(
+                    f"{x.get('name_zh') or x['name']} {x['sota_display']}" for x in (ln.get("next_gen") or [])
+                )
+                lines.append(f"  - **{ln.get('track_zh')}**：{leg_s} → {nxt_s}")
         arena_tracks = (quads.get("arena_corroboration") or {}).get("tracks") or []
         if arena_tracks:
             arena_parts = []
