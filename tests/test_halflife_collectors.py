@@ -28,28 +28,56 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _build_synthetic_epoch_zip() -> bytes:
-    """Create a deterministic Epoch AI benchmark_data.zip covering <2019, 2019-2022, 2023, 2024, 2025-2026."""
+    """Create a deterministic Epoch AI benchmark_data.zip covering <2019, 2019-2022, 2023-2024, 2025-2026,
+    EDI scores, stderr noise spikes (EBR-bench/MirrorCode), and built-in cost columns."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         meta_csv = "\n".join(
             [
-                "benchmark,source_file,release_date,superseded_by",
-                "OldPre2019,old_pre2019.csv,2018-03-14,",
-                "ClassicA,wino_grande_external.csv,2019-07-24,",
-                "ClassicB,classic_b.csv,2021-03-05,",
-                "Mid2023,gpqa_diamond.csv,2023-11-20,",
-                "Mid2024,mid2024.csv,2024-08-15,",
-                "Fast2025,arc_agi_2_external.csv,2025-03-24,",
-                "Fast2026,frontiermath_tier_4_v2.csv,2026-06-12,",
-                "UnsatFrontier,rli_external.csv,2025-10-29,",
+                "benchmark,source_file,score_column,release_date,superseded_by",
+                "OldPre2019,old_pre2019.csv,mean_score,2018-03-14,",
+                "ClassicA,wino_grande_external.csv,mean_score,2019-07-24,",
+                "ClassicB,classic_b.csv,mean_score,2021-03-05,",
+                "Mid2023,gpqa_diamond.csv,mean_score,2023-11-20,",
+                "Mid2024,mid2024.csv,mean_score,2024-08-15,",
+                "Fast2025,arc_agi_2_external.csv,mean_score,2025-03-24,",
+                "Fast2026,frontiermath_tier_4_v2.csv,mean_score,2026-06-12,",
+                "NoisySpike,ebr_bench.csv,mean_score,2026-07-01,",
+                "MirrorNoisy,mirrorcode.csv,mean_score,2026-06-26,",
+                "OSWorld 2.0,osworld_2_external.csv,Binary accuracy,2026-06-26,",
+                "CL-bench,cl_bench_external.csv,Overall,2026-02-03,",
+                "UnsatFrontier,rli_external.csv,mean_score,2025-10-29,",
             ]
         )
         zf.writestr("benchmark_metadata.csv", meta_csv)
+
+        edi_csv = "\n".join(
+            [
+                "benchmark_name,is_anchor,benchmark_release_date,edi,estimated_slope_scaled",
+                "Mid2023,False,2023-11-20,134.0,0.1174",
+                "Fast2025,False,2025-03-24,154.4,0.2178",
+                "Fast2026,False,2026-06-12,158.6,0.2565",
+                "OSWorld 2.0,False,2026-06-26,169.5,0.1561",
+                "CL-bench,False,2026-02-03,179.6,0.0518",
+                "UnsatFrontier,False,2025-10-29,177.5,0.1425",
+            ]
+        )
+        zf.writestr("epoch_capabilities_index/edi_scores.csv", edi_csv)
+        zf.writestr(
+            "epoch_capabilities_index/eci_scores.csv",
+            "Model version,ECI Score,Release date,Organization\nM-top,170.5,2026-12-11,OpenAI\n",
+        )
 
         def _csv(rows: list[tuple[str, float, str, str]]) -> str:
             lines = ["Model version,mean_score,Release date,Organization"]
             for m, s, d, org in rows:
                 lines.append(f"{m},{s},{d},{org}")
+            return "\n".join(lines)
+
+        def _csv_se(rows: list[tuple[str, float, float, str, str]]) -> str:
+            lines = ["Model version,mean_score,stderr,Release date,Organization"]
+            for m, s, se, d, org in rows:
+                lines.append(f"{m},{s},{se},{d},{org}")
             return "\n".join(lines)
 
         # <2019 benchmark (must NOT be mixed into 2019-2022!) — short 50->70 of ~0.6 months
@@ -143,6 +171,59 @@ def _build_synthetic_epoch_zip() -> bytes:
                 ]
             ),
         )
+        # High-stderr noise spikes (must be filtered out of cohorts & newly_saturated!)
+        zf.writestr(
+            "ebr_bench.csv",
+            _csv_se(
+                [
+                    ("M1", 0.25, 0.03, "2026-05-01", "OpenAI"),
+                    ("M2", 0.45, 0.04, "2026-07-01", "Anthropic"),
+                    ("M3", 0.57, 0.0602, "2026-09-01", "DeepMind"),
+                    ("M4", 0.76, 0.0838, "2026-09-03", "OpenAI"),
+                    ("M5", 0.98, 0.0117, "2026-11-18", "OpenAI"),
+                ]
+            ),
+        )
+        zf.writestr(
+            "mirrorcode.csv",
+            _csv_se(
+                [
+                    ("M1", 0.32, 0.099, "2025-12-11", "OpenAI"),
+                    ("M2", 0.43, 0.096, "2026-04-16", "Anthropic"),
+                    ("M3", 0.656, 0.1085, "2026-05-28", "DeepMind"),
+                    ("M4", 0.70, 0.1044, "2026-06-09", "OpenAI"),
+                    ("M5", 0.989, 0.011, "2026-11-09", "OpenAI"),
+                ]
+            ),
+        )
+        # <40% OSWorld 2.0 with built-in Estimated cost (USD) column
+        zf.writestr(
+            "osworld_2_external.csv",
+            "\n".join(
+                [
+                    "Model version,Binary accuracy,Release date,Organization,Estimated cost (USD)",
+                    "M1,0.083,2026-02-17,OpenAI,258.78",
+                    "M2,0.139,2026-04-16,Anthropic,1550.0",
+                    "M3,0.185,2026-05-28,DeepMind,2410.0",
+                    "M4,0.289,2026-07-09,OpenAI,3870.0",
+                    "M5,0.314,2026-07-24,Anthropic,",
+                ]
+            ),
+        )
+        # <40% CL-bench with Overall score column (low slope durable)
+        zf.writestr(
+            "cl_bench_external.csv",
+            "\n".join(
+                [
+                    "Model version,Overall,Overall std dev,Release date,Organization",
+                    "M1,0.178,0.005,2025-04-16,OpenAI",
+                    "M2,0.200,0.004,2025-08-01,Anthropic",
+                    "M3,0.211,0.003,2025-11-13,DeepMind",
+                    "M4,0.237,0.002,2025-12-10,xAI",
+                    "M5,0.279,0.000,2026-03-05,OpenAI",
+                ]
+            ),
+        )
         # Unsaturated fast-climbing benchmark (peak 42%, +32pp in 6m)
         zf.writestr(
             "rli_external.csv",
@@ -169,19 +250,36 @@ def test_epoch_parser_strict_release_year_excludes_pre_2019_and_strips_companies
     assert parsed["pre_2019_excluded"][0]["benchmark"] == "OldPre2019"
     assert parsed["pre_2019_excluded"][0]["release_year"] == 2018
 
+    # 3 merged cohorts: 2019-2022, 2023-2024 (no n=1 orphan), 2025-2026
+    assert [c["era"] for c in parsed["cohorts"]] == ["2019-2022", "2023-2024", "2025-2026"]
     by_era = {c["era"]: c for c in parsed["cohorts"]}
     assert parsed["saturation_threshold_pct"] == 70.0
     assert by_era["2019-2022"]["total_benchmarks"] == 2
     assert by_era["2019-2022"]["n_50_to_70"] == 2
-    # Median of ~12.0m and ~8.0m is ~10.0m (NOT dragged down by 2018's 0.6m!)
     assert 9.5 <= by_era["2019-2022"]["median_months_50_to_70"] <= 10.5
+    assert by_era["2023-2024"]["n_50_to_70"] == 2
+    assert 4.8 <= by_era["2023-2024"]["median_months_50_to_70"] <= 5.2
+
+    # High-stderr spikes (NoisySpike 0.1m, MirrorNoisy 0.4m) MUST be filtered out!
     assert by_era["2025-2026"]["n_50_to_70"] == 2
     assert 1.6 <= by_era["2025-2026"]["median_months_50_to_70"] <= 1.9
-    assert parsed["headline_metrics"]["compression_pct"] > 80.0
-    # Complete representative curve points preserved (including points above 70%)
+    filtered_names = {x["benchmark"] for x in parsed["noise_filtered_crossings"]}
+    assert {"NoisySpike", "MirrorNoisy"} == filtered_names
+    newly_names = {x["name"] for x in parsed["newly_saturated"]}
+    assert "NoisySpike" not in newly_names and "MirrorNoisy" not in newly_names
+
+    # WinoGrande replaced by <40% OSWorld 2.0 in representative_curves
     rep_by_id = {c["id"]: c for c in parsed["representative_curves"]}
-    assert rep_by_id["wino_grande"]["points"][-1][1] == 90.0
+    assert "wino_grande" not in rep_by_id
+    assert rep_by_id["osworld_2"]["points"][-1][1] == 31.4
     assert rep_by_id["arc_agi_2"]["points"][-1][1] == 95.0
+
+    # EDI slopes & cost columns parsed cleanly
+    edi_by_name = {x["name"]: x for x in parsed["edi_benchmarks"]}
+    assert edi_by_name["CL-bench"]["edi_slope"] == pytest.approx(0.0518, abs=1e-4)
+    assert edi_by_name["CL-bench"]["durability_band"] == "durable"
+    assert edi_by_name["OSWorld 2.0"]["cost_summary"]["median_usd"] == pytest.approx(1980.0, abs=1.0)
+    assert parsed["frontier_eci_latest"]["max_eci"] == pytest.approx(170.5, abs=0.1)
 
     # Company/organization names from CSV rows must NEVER leak into parsed output
     assert audit_payload_sanitization(parsed) == []
@@ -203,7 +301,7 @@ async def test_epoch_scraper_falls_back_to_cache_on_network_failure(tmp_path: Pa
     fb_res = await scraper.fetch(snapshot_date="2026-12-19")
     assert fb_res["status"] == "degraded_fallback"
     assert fb_res["is_stale_fallback"] is True
-    assert len(fb_res["cohorts"]) == 4
+    assert len(fb_res["cohorts"]) == 3
 
 
 def test_swebench_parser_strips_agent_vendor_names_and_detects_stall() -> None:
@@ -436,6 +534,10 @@ def test_helpers_and_full_snapshot_assembly() -> None:
         snapshot_date="2026-12-19",
     )
     assert_payload_sanitized(snap)
+    assert snap["schema_version"] == "2.0"
+    assert snap["slope_sota_quadrant"]["points_count"] >= 4
+    assert snap["environment_rotation"]["pairs"]
     prompt_md = format_halflife_prompt_section(snap)
-    assert "严格按基准真实发布年份分组" in prompt_md
+    assert "stderr ≤ 5%" in prompt_md
+    assert "污染退役" in prompt_md
     assert audit_payload_sanitization(prompt_md) == []

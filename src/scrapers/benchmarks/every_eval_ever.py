@@ -1,4 +1,4 @@
-"""Every Eval Ever (MIT License) public warehouse collector & model release date builder.
+"""Every Eval Ever (CC BY 4.0) public warehouse collector & model release date builder.
 
 Fetches static Hugging Face Parquet artifacts from ``evaleval/card_backend``:
   - ``warehouse/latest/snapshot_meta.json``
@@ -6,7 +6,7 @@ Fetches static Hugging Face Parquet artifacts from ``evaleval/card_backend``:
   - ``warehouse/latest/evals_view.parquet`` -> catalog & native saturation overview
   - ``warehouse/latest/eval_results_view.parquet`` -> dated headline frontier trajectories
 
-License compliance: MIT / CC-BY-4.0 only; explicitly skips any forbidden vendor or
+License compliance: CC BY 4.0 / MIT only; explicitly skips any forbidden vendor or
 non-commercial (CC BY-NC / BenchLM / BenchGap) entries. External outputs contain zero
 model names or company names.
 """
@@ -37,7 +37,7 @@ from utils.logging_config import get_logger
 
 logger = get_logger("benchmarks.every_eval_ever")
 
-EEE_ATTRIBUTION = "Every Eval Ever (MIT)"
+EEE_ATTRIBUTION = "Every Eval Ever (CC BY 4.0)"
 EEE_PUBLIC_URL = "https://huggingface.co/datasets/evaleval/card_backend"
 EEE_WAREHOUSE_BASE = (
     "https://huggingface.co/datasets/evaleval/card_backend/resolve/main/warehouse/latest"
@@ -322,7 +322,7 @@ def parse_eee_rows(
         "snapshot_date": as_of,
         "source_id": "every_eval_ever",
         "source_attribution": EEE_ATTRIBUTION,
-        "license": "MIT",
+        "license": "CC BY 4.0",
         "source_url": EEE_PUBLIC_URL,
         "warehouse_built_date": warehouse_built or as_of,
         "latest_eval_date": max(latest_dates) if latest_dates else (warehouse_built or as_of),
@@ -387,7 +387,7 @@ def parse_eee_parquet_bytes(
 
 
 class EveryEvalEverScraper:
-    """Async collector for Every Eval Ever (MIT) warehouse Parquet files with cache fallback."""
+    """Async collector for Every Eval Ever (CC BY 4.0) warehouse Parquet files with cache fallback."""
 
     def __init__(
         self,
@@ -441,7 +441,7 @@ class EveryEvalEverScraper:
             "snapshot_date": as_of,
             "source_id": "every_eval_ever",
             "source_attribution": EEE_ATTRIBUTION,
-            "license": "MIT",
+            "license": "CC BY 4.0",
             "source_url": EEE_PUBLIC_URL,
             "warehouse_built_date": None,
             "latest_eval_date": None,

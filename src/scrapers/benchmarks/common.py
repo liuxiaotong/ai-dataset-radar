@@ -26,6 +26,7 @@ logger = get_logger("benchmarks.common")
 DEFAULT_BENCHMARK_UA = "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
 LARGE_DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=60, connect=10, sock_read=45)
 SATURATION_LOW_MAX_PCT = 40.0
+SATURATION_CLIMBING_MAX_PCT = 60.0
 SATURATION_THRESHOLD_PCT = 70.0
 _ISO_DATE_RE = re.compile(r"(20\d{2}-\d{2}-\d{2})")
 _COMPACT_DATE_RE = re.compile(r"(20\d{2})(\d{2})(\d{2})")
@@ -69,14 +70,22 @@ def parse_iso_date(raw: Any) -> Optional[str]:
 
 
 def classify_saturation_quadrant(peak_sota: Optional[float]) -> str:
-    """Classify a 0-100 percentage SOTA score into one of 3 canonical saturation quadrants."""
+    """Classify a 0-100 percentage SOTA score into 4 canonical saturation bands.
+
+    - ``low_saturation``: <40% (priority long-window / new environment bets)
+    - ``climbing``: 40%–60% (actionable climbing band)
+    - ``warning``: 60%–70% (pre-saturation warning; <2 mo production cycle left)
+    - ``near_saturated``: >=70% (unified saturation threshold / retreat pool)
+    """
     if peak_sota is None:
         return "unknown"
     val = float(peak_sota)
     if val < SATURATION_LOW_MAX_PCT:
         return "low_saturation"
-    if val < SATURATION_THRESHOLD_PCT:
+    if val < SATURATION_CLIMBING_MAX_PCT:
         return "climbing"
+    if val < SATURATION_THRESHOLD_PCT:
+        return "warning"
     return "near_saturated"
 
 

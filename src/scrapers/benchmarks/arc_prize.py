@@ -13,6 +13,7 @@ All external outputs are strictly anonymized (zero model or provider names).
 
 from __future__ import annotations
 
+import statistics
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -107,6 +108,7 @@ def parse_arc_prize_data(
     for spec in GENERATION_SPECS:
         ds_id = spec["dataset_id"]
         pts: list[tuple[Optional[str], float]] = []
+        cost_pairs: list[tuple[float, float]] = []
         excluded_adapter_gen = 0
         excluded_human_gen = 0
 
@@ -134,6 +136,14 @@ def parse_arc_prize_data(
                 mid, model_release_dates
             )
             pts.append((rd, score_pct))
+            raw_cost = ev.get("costPerTask")
+            if raw_cost is not None:
+                try:
+                    c_usd = float(raw_cost)
+                    if c_usd > 0.0:
+                        cost_pairs.append((score_pct, c_usd))
+                except (TypeError, ValueError):
+                    pass
 
         excluded_adapter_total += excluded_adapter_gen
         excluded_human_total += excluded_human_gen
@@ -141,6 +151,24 @@ def parse_arc_prize_data(
         traj = compute_frontier_trajectory(
             pts, snapshot_date=as_of, window_days=91, is_percentage=True
         )
+        cost_summary: Optional[dict[str, Any]] = None
+        if cost_pairs:
+            costs = [c for _, c in cost_pairs]
+            ge70_costs = [c for s, c in cost_pairs if s >= 70.0]
+            top_costed_score = max(s for s, _ in cost_pairs)
+            peak_costs = [c for s, c in cost_pairs if abs(s - top_costed_score) < 1e-6]
+            cost_summary = {
+                "unit": "per_task",
+                "sample_count": len(costs),
+                "min_usd": round(min(costs), 4),
+                "median_usd": round(statistics.median(costs), 2),
+                "max_usd": round(max(costs), 2),
+                "ge70_count": len(ge70_costs),
+                "ge70_median_usd": round(statistics.median(ge70_costs), 2) if ge70_costs else None,
+                "ge70_max_usd": round(max(ge70_costs), 2) if ge70_costs else None,
+                "peak_sota_cost_min_usd": round(min(peak_costs), 2) if peak_costs else None,
+                "peak_sota_cost_max_usd": round(max(peak_costs), 2) if peak_costs else None,
+            }
         generations.append(
             {
                 "id": spec["id"],
@@ -165,6 +193,7 @@ def parse_arc_prize_data(
                 "sota_3m_ago": traj["sota_3m_ago"],
                 "slope_3m_pp": traj["slope_3m"],
                 "quadrant": classify_saturation_quadrant(traj["peak_sota"]),
+                "cost_summary": cost_summary,
                 "frontier_points": traj["frontier_points"],
             }
         )

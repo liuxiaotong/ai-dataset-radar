@@ -14,6 +14,7 @@ Strictly anonymized (zero model or organization names in external outputs).
 from __future__ import annotations
 
 import asyncio
+import statistics
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -59,6 +60,15 @@ def _extract_v2_score(submission: Mapping[str, Any]) -> Optional[float]:
     return None
 
 
+def _norm_pct(raw: Any) -> Optional[float]:
+    if not isinstance(raw, (int, float)):
+        return None
+    v = float(raw)
+    if v < 0.0:
+        return None
+    return round(v * 100.0, 2) if v <= 1.05 else round(v, 2)
+
+
 def _extract_v1_scores(obj: Mapping[str, Any]) -> tuple[Optional[float], Optional[float]]:
     res = obj.get("results")
     if not isinstance(res, Mapping):
@@ -66,17 +76,65 @@ def _extract_v1_scores(obj: Mapping[str, Any]) -> tuple[Optional[float], Optiona
     core_vals: list[float] = []
     for dom in ("airline", "retail", "telecom"):
         d_obj = res.get(dom)
-        if isinstance(d_obj, Mapping) and isinstance(d_obj.get("pass_1"), (int, float)):
-            v = float(d_obj["pass_1"])
-            core_vals.append(v * 100.0 if v <= 1.05 else v)
+        if isinstance(d_obj, Mapping):
+            v = _norm_pct(d_obj.get("pass_1"))
+            if v is not None:
+                core_vals.append(v)
     core_avg = round(sum(core_vals) / len(core_vals), 2) if core_vals else None
 
     bk_obj = res.get("banking_knowledge")
-    bk_val: Optional[float] = None
-    if isinstance(bk_obj, Mapping) and isinstance(bk_obj.get("pass_1"), (int, float)):
-        v = float(bk_obj["pass_1"])
-        bk_val = round(v * 100.0, 2) if v <= 1.05 else round(v, 2)
+    bk_val = _norm_pct(bk_obj.get("pass_1")) if isinstance(bk_obj, Mapping) else None
     return core_avg, bk_val
+
+
+def _extract_v1_pass_k(obj: Mapping[str, Any]) -> dict[str, dict[str, float]]:
+    """Extract normalized ``pass_1..pass_4`` percentages per domain from a τ-bench submission."""
+    res = obj.get("results")
+    if not isinstance(res, Mapping):
+        return {}
+    out: dict[str, dict[str, float]] = {}
+    for dom in ("airline", "retail", "telecom", "banking_knowledge"):
+        d_obj = res.get(dom)
+        if not isinstance(d_obj, Mapping):
+            continue
+        dom_vals: dict[str, float] = {}
+        for k in ("pass_1", "pass_2", "pass_3", "pass_4"):
+            v = _norm_pct(d_obj.get(k))
+            if v is not None:
+                dom_vals[k] = v
+        if dom_vals:
+            out[dom] = dom_vals
+    return out
+
+
+def _summarize_paired_pass_k(
+    pairs: Sequence[tuple[float, Optional[float], float]],
+) -> Optional[dict[str, Any]]:
+    """Summarize anonymized paired ``(pass_1, pass_3, pass_4)`` consistency decay."""
+    if not pairs:
+        return None
+    sorted_pairs = sorted(pairs, key=lambda x: (-x[0], -x[2]))
+    best_p1, best_p3, best_p4 = sorted_pairs[0]
+    p1_vals = [x[0] for x in sorted_pairs]
+    p3_vals = [x[1] for x in sorted_pairs if x[1] is not None]
+    p4_vals = [x[2] for x in sorted_pairs]
+    drops = [round(x[0] - x[2], 2) for x in sorted_pairs]
+    ge70 = [x for x in sorted_pairs if x[0] >= 70.0]
+    return {
+        "paired_submissions_count": len(sorted_pairs),
+        "best_pass_1": round(best_p1, 2),
+        "best_pass_3": round(best_p3, 2) if best_p3 is not None else None,
+        "best_pass_4": round(best_p4, 2),
+        "best_drop_pp": round(best_p1 - best_p4, 2),
+        "median_pass_1": round(statistics.median(p1_vals), 2),
+        "median_pass_3": round(statistics.median(p3_vals), 2) if p3_vals else None,
+        "median_pass_4": round(statistics.median(p4_vals), 2),
+        "median_drop_pp": round(statistics.median(drops), 2),
+        "ge70_pass_1_count": len(ge70),
+        "ge70_median_pass_1": round(statistics.median([x[0] for x in ge70]), 2) if ge70 else None,
+        "ge70_median_pass_4": round(statistics.median([x[2] for x in ge70]), 2) if ge70 else None,
+        "ge70_below_70_at_pass_4_count": sum(1 for x in ge70 if x[2] < 70.0),
+    }
 
 
 def parse_tau_submissions(
@@ -96,6 +154,15 @@ def parse_tau_submissions(
         "tau_voice_v2": [],
         "tau_voice_v2_domain": [],
     }
+    # Paired (pass_1, pass_3, pass_4) records for multi-trial consistency decay analysis
+    core_3dom_pairs: list[tuple[float, Optional[float], float]] = []
+    domain_pairs: dict[str, list[tuple[float, Optional[float], float]]] = {
+        "airline": [],
+        "retail": [],
+        "telecom": [],
+        "banking_knowledge": [],
+    }
+    voice_pass_k_pairs: list[tuple[float, Optional[float], float]] = []
     parsed_submissions_total = 0
 
     for track_name, items in records_by_track.items():
@@ -115,16 +182,44 @@ def parse_tau_submissions(
 
             dt = parse_iso_date(payload.get("submission_date")) or parse_iso_date(sid)
             core_avg, bk = _extract_v1_scores(payload)
+            pass_k_map = _extract_v1_pass_k(payload)
             if track_name == "voice_submissions":
                 if core_avg is not None:
                     series["tau_voice_v1"].append((dt, core_avg))
                 if bk is not None:
                     series["tau_voice_banking_knowledge"].append((dt, bk))
+                for dom_vals in pass_k_map.values():
+                    if "pass_1" in dom_vals and "pass_4" in dom_vals:
+                        voice_pass_k_pairs.append((dom_vals["pass_1"], dom_vals.get("pass_3"), dom_vals["pass_4"]))
             elif track_name in ("submissions", "legacy_submissions"):
                 if core_avg is not None:
                     series["tau2_core_text"].append((dt, core_avg))
                 if bk is not None:
                     series["tau3_banking_knowledge"].append((dt, bk))
+                for dom, dom_vals in pass_k_map.items():
+                    if dom in domain_pairs and "pass_1" in dom_vals and "pass_4" in dom_vals:
+                        domain_pairs[dom].append((dom_vals["pass_1"], dom_vals.get("pass_3"), dom_vals["pass_4"]))
+                if all(
+                    dom in pass_k_map and "pass_1" in pass_k_map[dom] and "pass_4" in pass_k_map[dom]
+                    for dom in ("airline", "retail", "telecom")
+                ):
+                    p1_avg = round(sum(pass_k_map[d]["pass_1"] for d in ("airline", "retail", "telecom")) / 3.0, 2)
+                    p4_avg = round(sum(pass_k_map[d]["pass_4"] for d in ("airline", "retail", "telecom")) / 3.0, 2)
+                    p3_avg = (
+                        round(sum(pass_k_map[d]["pass_3"] for d in ("airline", "retail", "telecom")) / 3.0, 2)
+                        if all("pass_3" in pass_k_map[d] for d in ("airline", "retail", "telecom"))
+                        else None
+                    )
+                    core_3dom_pairs.append((p1_avg, p3_avg, p4_avg))
+
+    consistency_decay: dict[str, Any] = {
+        "tau2_core_text": _summarize_paired_pass_k(core_3dom_pairs),
+        "tau2_retail": _summarize_paired_pass_k(domain_pairs["retail"]),
+        "tau2_airline": _summarize_paired_pass_k(domain_pairs["airline"]),
+        "tau2_telecom": _summarize_paired_pass_k(domain_pairs["telecom"]),
+        "tau3_banking_knowledge": _summarize_paired_pass_k(domain_pairs["banking_knowledge"]),
+        "voice_pass_k_available": bool(voice_pass_k_pairs),
+    }
 
     track_specs = (
         {
@@ -186,6 +281,11 @@ def parse_tau_submissions(
             pts, snapshot_date=as_of, window_days=91, is_percentage=True
         )
         quad = classify_saturation_quadrant(traj["peak_sota"])
+        track_decay = None
+        if spec["id"] == "tau2_core_text":
+            track_decay = consistency_decay.get("tau2_core_text")
+        elif spec["id"] == "tau3_banking_knowledge":
+            track_decay = consistency_decay.get("tau3_banking_knowledge")
         tracks_out.append(
             {
                 "id": spec["id"],
@@ -207,6 +307,7 @@ def parse_tau_submissions(
                 "months_50_to_70": traj["months_50_to_70"],
                 "sota_3m_ago": traj["sota_3m_ago"],
                 "slope_3m_pp": traj["slope_3m"],
+                "consistency_decay": track_decay,
                 "frontier_points": traj["frontier_points"],
             }
         )
@@ -224,6 +325,7 @@ def parse_tau_submissions(
         "latest_eval_date": max(latest_dates) if latest_dates else as_of,
         "parsed_submissions_total": parsed_submissions_total,
         "tracks": tracks_out,
+        "consistency_decay": consistency_decay,
         "contrast_summary": {
             "saturated_tracks": [t["id"] for t in tracks_out if t["is_saturated"]],
             "low_saturation_tracks": [t["id"] for t in tracks_out if t["is_low_saturation_window"]],
@@ -280,6 +382,7 @@ class TauBenchScraper:
             "latest_eval_date": None,
             "parsed_submissions_total": 0,
             "tracks": [],
+            "consistency_decay": {},
             "contrast_summary": {},
         }
 
