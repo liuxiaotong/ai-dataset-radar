@@ -19,6 +19,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -211,6 +212,35 @@ _ARXIV_ID_RE = re.compile(
 )
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 _BARE_URL_RE = re.compile(r"https?://[^\s<>\"')）\]】]+")
+_URL_IDENT_RE = re.compile(
+    r"(?:huggingface\.co/(?:datasets/)?|github\.com/|modelscope\.cn/datasets/)"
+    r"([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)",
+    re.IGNORECASE,
+)
+_URL_NON_ORG_SEGMENTS = frozenset(
+    {
+        "papers",
+        "blog",
+        "posts",
+        "collections",
+        "spaces",
+        "models",
+        "datasets",
+        "docs",
+        "topics",
+        "search",
+        "explore",
+        "trending",
+        "orgs",
+        "users",
+        "settings",
+        "issues",
+        "pulls",
+    }
+)
+_URL_NON_REPO_SEGMENTS = frozenset(
+    {"blob", "tree", "issues", "pull", "releases", "commit", "actions", "wiki", "discussions"}
+)
 
 _CUMULATIVE_DOWNLOAD_RE = re.compile(
     r"(?:累计下载|总下载量?|总计下载|总共下载|历史总下载|cumulative\s+downloads?|total\s+downloads?)",
@@ -255,6 +285,20 @@ _QUALIFIED_30D_RE = re.compile(
 _DOWNLOAD_ANAPHORA_RE = re.compile(r"(?:该数据集|该模型|该条目|该仓库|该项目|该基准|其)")
 _COMMA_SEP_RE = re.compile(r"[，,、；;。|\n]")
 
+_IDENT_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_.-])"
+_IDENT_RIGHT_BOUNDARY = r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"
+_SERIES_PREFIX_SEPARATORS = ("-", "/", "_", ".", " ")
+_SUBCLAUSE_COMMA_RE = re.compile(r"[，；;]|,(?!\d{3}(?!\d))")
+_SUBCLAUSE_PREDICATE_RE = re.compile(
+    r"(?:发布|首发|开源|推出|上线|创建|更新|补充|修正|修订|刷新|新增|提供|包含|收录|覆盖|公开|披露)"
+)
+_IDENT_COORD_RE = re.compile(r"^(?:[\s、]|和|与|及|以及|跟|同|and|&)+$", re.IGNORECASE)
+_CONTINUATION_PREFIX_RE = re.compile(
+    r"^(?:[\s（）()【】\[\]“”\"'‘’]|并|且|并且|同时|已|也|亦|均|都|仍|刚|刚刚|同样|正式|"
+    r"该数据集|该模型|该条目|该仓库|该项目|该基准|该系列|前者|后者|其|它)*$"
+)
+_CONTRAST_OR_UPDATE_RE = re.compile(r"(?:更新|补充|修订|修正|刷新|而非|不是|并非|但|而)")
+
 _FALSE_NEW_RELEASE_RE = re.compile(
     r"(?:(?:本周|本期|近日|刚刚|首次|全新)\s*(?:新)?(?:发布|推出|开源|上线|首发)"
     r"|新发布(?:了|的)?"
@@ -262,13 +306,14 @@ _FALSE_NEW_RELEASE_RE = re.compile(
     r"|本周新(?:增|发布|推出|开源))"
 )
 _UPDATE_CONTEXT_RE = re.compile(
-    r"(?:更新|补充|修正|修订|刷新|历史条目|原发布|最初发布|首次发布于|发布于\s*\d{4}-\d{2}-\d{2}|于\s*\d{4}-\d{2}-\d{2}\s*发布)"
+    r"(?:更新|补充|修正|修订|刷新|历史条目|原发布|最初发布|首次发布于|发布于\s*\d{4}-\d{2}-\d{2}|于\s*\d{4}-\d{2}-\d{2}\s*(?:首次)?发布)"
 )
 _CLAIMED_RELEASE_DATE_RE = re.compile(
-    r"(?:于\s*(\d{4}-\d{2}-\d{2})\s*(?:发布|首发|开源|推出)|(\d{4}-\d{2}-\d{2})\s*(?:首次)?(?:发布|首发|开源|推出))"
+    r"(?:于\s*(\d{4}-\d{2}-\d{2})\s*(?:首次)?(?:发布|首发|开源|推出)|(\d{4}-\d{2}-\d{2})\s*(?:首次)?(?:发布|首发|开源|推出))"
 )
 _CLAIMED_MONTH_DAY_RELEASE_RE = re.compile(
-    r"(?:于\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*(?:发布|首发|开源|推出)|(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*(?:首次)?(?:发布|首发|开源|推出))"
+    r"(?:于\s*(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*(?:首次)?(?:发布|首发|开源|推出)"
+    r"|(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*(?:首次)?(?:发布|首发|开源|推出))"
 )
 
 FORBIDDEN_TONE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -526,6 +571,100 @@ def _build_scan_index(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@lru_cache(maxsize=2048)
+def _compile_identifier_pattern(ident_low: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"{_IDENT_LEFT_BOUNDARY}{re.escape(ident_low)}{_IDENT_RIGHT_BOUNDARY}",
+        re.IGNORECASE,
+    )
+
+
+def _contains_identifier(text: str, ident: str) -> bool:
+    """Return True if ``ident`` appears in ``text`` with full identifier boundaries."""
+    ident_low = str(ident or "").strip().lower()
+    if not ident_low or ident_low not in text.lower():
+        return False
+    return bool(_compile_identifier_pattern(ident_low).search(text))
+
+
+def _find_identifier_boundary_spans(text: str, ident: str) -> list[tuple[int, int]]:
+    """Return all ``(start, end)`` spans of ``ident`` in ``text`` matching full boundaries."""
+    ident_low = str(ident or "").strip().lower()
+    if not ident_low or ident_low not in text.lower():
+        return []
+    return [(m.start(), m.end()) for m in _compile_identifier_pattern(ident_low).finditer(text)]
+
+
+def _extract_url_identifier(
+    url: str,
+    known_orgs: set[str],
+    known_ids: Mapping[str, str] | None = None,
+) -> str | None:
+    """Extract a dataset/model/repo ``org/name`` from a supported platform URL, if valid."""
+    m = _URL_IDENT_RE.search(url)
+    if not m:
+        return None
+    ident = m.group(1).rstrip(".,;:!?）)]】")
+    if "/" not in ident:
+        return None
+    org, repo = ident.split("/", 1)
+    if org.lower() in _URL_NON_ORG_SEGMENTS or repo.lower() in _URL_NON_REPO_SEGMENTS:
+        return None
+    if known_ids and ident.lower() in known_ids:
+        return ident
+    if _is_candidate_identifier(ident, known_orgs, backticked=False):
+        return ident
+    return None
+
+
+def _normalize_clause_for_mentions(
+    clause: str,
+    known_orgs: set[str],
+    known_ids: Mapping[str, str] | None = None,
+) -> str:
+    """Strip URLs while preserving any repo/dataset identifiers carried only in link URLs."""
+
+    def _replace_md_link(match: re.Match[str]) -> str:
+        anchor = match.group(1)
+        url = match.group(2)
+        url_ident = _extract_url_identifier(url, known_orgs, known_ids)
+        if url_ident and not _contains_identifier(anchor, url_ident):
+            return f"{anchor} {url_ident}"
+        return anchor
+
+    def _replace_bare_url(match: re.Match[str]) -> str:
+        url_ident = _extract_url_identifier(match.group(0), known_orgs, known_ids)
+        return f" {url_ident} " if url_ident else " "
+
+    normalized = _MD_LINK_RE.sub(_replace_md_link, clause)
+    normalized = _BARE_URL_RE.sub(_replace_bare_url, normalized)
+    return normalized
+
+
+def _find_series_prefix_variants(ident: str, known_ids: Mapping[str, str]) -> list[str]:
+    """Return sorted scan identifiers that use ``ident`` as a separated series prefix."""
+    cleaned = str(ident or "").strip().strip("`")
+    if "/" not in cleaned:
+        return []
+    if cleaned.endswith(_SERIES_PREFIX_SEPARATORS):
+        return []
+    _, repo = cleaned.split("/", 1)
+    if len(repo) < 2:
+        return []
+    ident_low = cleaned.lower()
+    prefix_len = len(ident_low)
+    variants: list[str] = []
+    for kid_low, canonical in known_ids.items():
+        if (
+            kid_low.startswith(ident_low)
+            and len(kid_low) > prefix_len + 1
+            and kid_low[prefix_len] in _SERIES_PREFIX_SEPARATORS
+        ):
+            variants.append(canonical)
+    variants.sort(key=str.lower)
+    return variants
+
+
 def _strip_urls(text: str) -> str:
     """Replace markdown links with their anchor text and remove bare URLs."""
     text = _MD_LINK_RE.sub(r"\1", text)
@@ -589,7 +728,7 @@ def _iter_line_clauses(text: str) -> list[list[str]]:
             continue
         parts = [
             part.strip()
-            for part in re.split(r"[。；]|(?<=[a-z0-9])\.\s+", line)
+            for part in re.split(r"[。；;]|(?<=[A-Za-z0-9])\.\s+", line)
             if part.strip()
         ]
         if parts:
@@ -602,25 +741,176 @@ def _split_clauses(text: str) -> list[str]:
     return [clause for line_clauses in _iter_line_clauses(text) for clause in line_clauses]
 
 
-def _find_identifier_mentions(cleaned_clause: str, known_orgs: set[str]) -> list[tuple[int, int, str]]:
+def _find_identifier_mentions(
+    cleaned_clause: str,
+    known_orgs: set[str],
+    extra_known_ids: Mapping[str, Any] | None = None,
+) -> list[tuple[int, int, str]]:
     """Return sorted ``(start, end, ident_lower)`` spans for identifiers in a URL-stripped clause."""
     spans: list[tuple[int, int, str]] = []
-    backtick_ranges: list[tuple[int, int]] = []
+    occupied_ranges: list[tuple[int, int]] = []
     for m in _BACKTICK_IDENT_RE.finditer(cleaned_clause):
-        backtick_ranges.append((m.start(), m.end()))
-        ident = m.group(1).rstrip(".,;:!?")
-        if _is_candidate_identifier(ident, known_orgs, backticked=True):
+        occupied_ranges.append((m.start(), m.end()))
+        raw = m.group(1)
+        ident = raw.rstrip(".,;:!?")
+        if _is_candidate_identifier(ident, known_orgs, backticked=True) or (
+            extra_known_ids and ident.lower() in extra_known_ids
+        ):
             spans.append((m.start(), m.end(), ident.lower()))
 
     for m in _BARE_IDENT_RE.finditer(cleaned_clause):
-        if any(bs <= m.start() and m.end() <= be for bs, be in backtick_ranges):
+        if _overlaps_any(m.start(), m.end(), occupied_ranges):
             continue
-        ident = m.group(1).rstrip(".,;:!?")
-        if _is_candidate_identifier(ident, known_orgs, backticked=False):
-            spans.append((m.start(), m.end(), ident.lower()))
+        raw = m.group(1)
+        ident = raw.rstrip(".,;:!?")
+        if _is_candidate_identifier(ident, known_orgs, backticked=False) or (
+            extra_known_ids and ident.lower() in extra_known_ids
+        ):
+            trim = len(raw) - len(ident)
+            span_end = m.end() - trim
+            occupied_ranges.append((m.start(), span_end))
+            spans.append((m.start(), span_end, ident.lower()))
+
+    if extra_known_ids:
+        clause_low = cleaned_clause.lower()
+        for ident_low in extra_known_ids:
+            if ident_low not in clause_low:
+                continue
+            for start, end in _find_identifier_boundary_spans(cleaned_clause, ident_low):
+                if not _overlaps_any(start, end, occupied_ranges):
+                    occupied_ranges.append((start, end))
+                    spans.append((start, end, ident_low))
 
     spans.sort(key=lambda item: item[0])
     return spans
+
+
+def _collect_coordinated_preceding(
+    text: str,
+    preceding: Sequence[tuple[int, int, str]],
+) -> list[str]:
+    """Return the nearest preceding identifier plus any immediately coordinated siblings."""
+    if not preceding:
+        return []
+    selected: list[str] = [preceding[-1][2]]
+    for idx in range(len(preceding) - 2, -1, -1):
+        gap = text[preceding[idx][1] : preceding[idx + 1][0]]
+        if _IDENT_COORD_RE.match(gap):
+            selected.append(preceding[idx][2])
+        else:
+            break
+    selected.reverse()
+    return list(dict.fromkeys(selected))
+
+
+def _collect_coordinated_following(
+    text: str,
+    following: Sequence[tuple[int, int, str]],
+) -> list[str]:
+    """Return the nearest following identifier plus any immediately coordinated siblings."""
+    if not following:
+        return []
+    selected: list[str] = [following[0][2]]
+    for idx in range(1, len(following)):
+        gap = text[following[idx - 1][1] : following[idx][0]]
+        if _IDENT_COORD_RE.match(gap):
+            selected.append(following[idx][2])
+        else:
+            break
+    return list(dict.fromkeys(selected))
+
+
+def _split_release_subclauses(
+    norm_cell: str,
+    known_orgs: set[str],
+    known_ids: Mapping[str, str],
+) -> list[str]:
+    """Split a sentence/cell into sub-clauses without breaking numeric commas or noun lists."""
+    subclauses: list[str] = []
+    for chunk in _SUBCLAUSE_COMMA_RE.split(norm_cell):
+        piece = chunk.strip()
+        if not piece:
+            continue
+        # Only split on Chinese enumeration comma `、` when it separates distinct predicate
+        # clauses (left has a release/update verb and right introduces another identifier),
+        # so noun lists like "`A`、`B` 于 12 月 15 日发布" stay in one sub-clause.
+        while "、" in piece:
+            split_idx = -1
+            search_from = 0
+            while True:
+                idx = piece.find("、", search_from)
+                if idx == -1:
+                    break
+                left = piece[:idx].strip()
+                right = piece[idx + 1 :].strip()
+                if (
+                    left
+                    and right
+                    and _SUBCLAUSE_PREDICATE_RE.search(left)
+                    and _find_identifier_mentions(right, known_orgs, extra_known_ids=known_ids)
+                ):
+                    split_idx = idx
+                    break
+                search_from = idx + 1
+            if split_idx == -1:
+                break
+            subclauses.append(piece[:split_idx].strip())
+            piece = piece[split_idx + 1 :].strip()
+        if piece:
+            subclauses.append(piece)
+    return subclauses
+
+
+def _attribute_release_claim(
+    sub: str,
+    ms: int,
+    me: int,
+    spans: Sequence[tuple[int, int, str]],
+    prev_active_idents: Sequence[str],
+) -> list[str]:
+    """Resolve which identifier(s) a release-date or new-release claim at ``(ms, me)`` applies to."""
+    if spans:
+        preceding = [item for item in spans if item[1] <= ms]
+        if preceding:
+            return _collect_coordinated_preceding(sub, preceding)
+        following = [item for item in spans if item[0] >= me]
+        if following:
+            gap = sub[me : following[0][0]]
+            if not _CONTRAST_OR_UPDATE_RE.search(gap):
+                return _collect_coordinated_following(sub, following)
+        return []
+
+    if prev_active_idents:
+        prefix = sub[:ms].strip()
+        if _CONTINUATION_PREFIX_RE.match(prefix):
+            return list(prev_active_idents)
+    return []
+
+
+def _resolve_download_targets(
+    cleaned: str,
+    cleaned_low: str,
+    ms: int,
+    me: int,
+    mentions: Sequence[tuple[int, int, str]],
+    last_single_ident: str | None,
+    older_than_30d: Mapping[str, Any],
+) -> list[str]:
+    """Resolve identifier(s) targeted by a download expression at ``(ms, me)``."""
+    preceding = [item for item in mentions if item[1] <= ms]
+    if preceding:
+        return _collect_coordinated_preceding(cleaned, preceding)
+    following = [item for item in mentions if item[0] >= me]
+    if following and not _COMMA_SEP_RE.search(cleaned[me : following[0][0]]):
+        return _collect_coordinated_following(cleaned, following)
+    if (
+        not mentions
+        and "|" not in cleaned
+        and last_single_ident in older_than_30d
+        and _DOWNLOAD_ANAPHORA_RE.search(cleaned_low[:ms])
+    ):
+        return [last_single_ident]
+    return []
 
 
 def _has_local_30d_qualifier(cleaned_clause: str, start: int, end: int) -> bool:
@@ -693,6 +983,8 @@ def verify_insights_text(insights_text: str, report: dict[str, Any]) -> list[Vio
     if known_ids:
         for ident in _extract_cited_identifiers(text, known_orgs):
             if ident.lower() not in known_ids:
+                if len(_find_series_prefix_variants(ident, known_ids)) >= 2:
+                    continue
                 violations.append(
                     Violation(
                         "UNVERIFIED_IDENTIFIER",
@@ -725,10 +1017,9 @@ def verify_insights_text(insights_text: str, report: dict[str, Any]) -> list[Vio
     for group in line_clauses:
         last_single_ident: str | None = None
         for clause in group:
-            cleaned = _strip_urls(clause)
+            cleaned = _normalize_clause_for_mentions(clause, known_orgs, known_ids)
             cleaned_low = cleaned.lower()
-            clause_low = clause.lower()
-            mentions = _find_identifier_mentions(cleaned, known_orgs)
+            mentions = _find_identifier_mentions(cleaned, known_orgs, extra_known_ids=known_ids)
             unique_idents = list(dict.fromkeys(ident_low for _, _, ident_low in mentions))
 
             cum_ranges = [(m.start(), m.end()) for m in _CUMULATIVE_DOWNLOAD_RE.finditer(cleaned)]
@@ -737,15 +1028,28 @@ def verify_insights_text(insights_text: str, report: dict[str, Any]) -> list[Vio
                 (cs, ce) for cs, ce in cum_ranges if not _overlaps_any(cs, ce, neg_cum_ranges)
             ]
 
-            if active_cum_ranges:
-                for ident_low, meta in older_than_30d.items():
-                    if ident_low in clause_low:
+            reported_cumulative: set[str] = set()
+            for cs, ce in active_cum_ranges:
+                targets = _resolve_download_targets(
+                    cleaned,
+                    cleaned_low,
+                    cs,
+                    ce,
+                    mentions,
+                    last_single_ident,
+                    older_than_30d,
+                )
+                for target_ident in targets:
+                    if target_ident in older_than_30d and target_ident not in reported_cumulative:
+                        meta = older_than_30d[target_ident]
+                        reported_cumulative.add(target_ident)
                         violations.append(
                             Violation(
                                 "OLDER_30D_CUMULATIVE_DOWNLOAD",
                                 (
                                     f"`{meta['id']}` 创建于 {meta['created_at'] or '30天前'}（已超 30 天），"
-                                    "HuggingFace downloads 为近 30 天口径，禁止写成「累计下载/总下载」，请改为「近 30 天下载」"
+                                    "HuggingFace downloads 为近 30 天口径，"
+                                    "禁止写成「累计下载/总下载」，请改为「近 30 天下载」"
                                 ),
                                 excerpt=clause[:140],
                             )
@@ -759,36 +1063,30 @@ def verify_insights_text(insights_text: str, report: dict[str, Any]) -> list[Vio
                 if _has_local_30d_qualifier(cleaned, ms, me):
                     continue
 
-                target_ident: str | None = None
-                preceding = [item for item in mentions if item[1] <= ms]
-                if preceding:
-                    target_ident = preceding[-1][2]
-                else:
-                    following = [item for item in mentions if item[0] >= me]
-                    if following and not _COMMA_SEP_RE.search(cleaned[me : following[0][0]]):
-                        target_ident = following[0][2]
-                    elif (
-                        not mentions
-                        and "|" not in cleaned
-                        and last_single_ident in older_than_30d
-                        and _DOWNLOAD_ANAPHORA_RE.search(cleaned_low[:ms])
-                    ):
-                        target_ident = last_single_ident
-
-                if target_ident and target_ident in older_than_30d and target_ident not in reported_unqualified:
-                    meta = older_than_30d[target_ident]
-                    reported_unqualified.add(target_ident)
-                    violations.append(
-                        Violation(
-                            "OLDER_30D_UNQUALIFIED_DOWNLOAD",
-                            (
-                                f"`{meta['id']}` 创建于 {meta['created_at'] or '30天前'}（已超 30 天），"
-                                "HuggingFace downloads 为近 30 天口径，禁止写成不带限定的「下载 N / 下载量 N」，"
-                                "请明确写为「近 30 天下载 N」"
-                            ),
-                            excerpt=clause[:140],
+                targets = _resolve_download_targets(
+                    cleaned,
+                    cleaned_low,
+                    ms,
+                    me,
+                    mentions,
+                    last_single_ident,
+                    older_than_30d,
+                )
+                for target_ident in targets:
+                    if target_ident in older_than_30d and target_ident not in reported_unqualified:
+                        meta = older_than_30d[target_ident]
+                        reported_unqualified.add(target_ident)
+                        violations.append(
+                            Violation(
+                                "OLDER_30D_UNQUALIFIED_DOWNLOAD",
+                                (
+                                    f"`{meta['id']}` 创建于 {meta['created_at'] or '30天前'}（已超 30 天），"
+                                    "HuggingFace downloads 为近 30 天口径，禁止写成不带限定的「下载 N / 下载量 N」，"
+                                    "请明确写为「近 30 天下载 N」"
+                                ),
+                                excerpt=clause[:140],
+                            )
                         )
-                    )
 
             if len(unique_idents) == 1:
                 last_single_ident = unique_idents[0]
@@ -798,85 +1096,140 @@ def verify_insights_text(insights_text: str, report: dict[str, Any]) -> list[Vio
     # 5. Historical updated items must not be described as newly released this week
     ref_year = (window_end or datetime.utcnow().date()).year
     for clause in clauses:
-        clause_low = clause.lower()
-        for ident_low, meta in historical_updated.items():
-            if ident_low not in clause_low:
-                continue
-            created_str = meta.get("created_at") or ""
-            created_d = _parse_date(created_str)
-
-            # 5a. Explicit false release date inside current window (different from created_at)
-            date_error = False
-            for m in _CLAIMED_RELEASE_DATE_RE.finditer(clause):
-                claimed = m.group(1) or m.group(2)
-                claimed_d = _parse_date(claimed)
-                if (
-                    claimed_d is not None
-                    and created_d is not None
-                    and claimed_d != created_d
-                    and (window_start is None or claimed_d >= window_start)
-                ):
-                    violations.append(
-                        Violation(
-                            "UPDATED_AS_NEW_RELEASE",
-                            (
-                                f"`{meta['id']}` 原创建于 {created_str}（本期仅为仓库更新），"
-                                f"正文将其写成于 {claimed} 发布，请改为说明原发布日期与本期更新内容"
-                            ),
-                            excerpt=clause[:140],
-                        )
-                    )
-                    date_error = True
-                    break
-            if date_error:
+        cells = [cell.strip() for cell in clause.split("|") if cell.strip()]
+        for cell in cells:
+            norm_cell = _normalize_clause_for_mentions(cell, known_orgs, known_ids)
+            subclauses = _split_release_subclauses(norm_cell, known_orgs, known_ids)
+            if not subclauses:
                 continue
 
-            for m in _CLAIMED_MONTH_DAY_RELEASE_RE.finditer(clause):
-                month = int(m.group(1) or m.group(3))
-                day = int(m.group(2) or m.group(4))
-                try:
-                    claimed_d = date(ref_year, month, day)
-                except ValueError:
-                    continue
-                if (
-                    created_d is not None
-                    and claimed_d != created_d
-                    and (window_start is None or claimed_d >= window_start)
-                ):
-                    violations.append(
-                        Violation(
-                            "UPDATED_AS_NEW_RELEASE",
-                            (
-                                f"`{meta['id']}` 原创建于 {created_str}（本期仅为仓库更新），"
-                                f"正文将其写成 {month}月{day}日 发布，请改为说明原发布日期与本期更新内容"
-                            ),
-                            excerpt=clause[:140],
-                        )
-                    )
-                    date_error = True
-                    break
-            if date_error:
-                continue
+            sub_entries: list[tuple[str, list[tuple[int, int, str]], list[str]]] = []
+            prev_active_idents: list[str] = []
+            idents_with_update_context: set[str] = set()
 
-            # 5b. Generic "本周发布 / 新发布 / 首次发布" without update/original-date qualifier
-            if _FALSE_NEW_RELEASE_RE.search(clause) and not _UPDATE_CONTEXT_RE.search(clause):
-                # Avoid false positive if the clause also cites a genuinely new item from this window
-                other_idents = [
-                    ident.lower()
-                    for ident in _extract_cited_identifiers(clause, known_orgs)
-                    if ident.lower() != ident_low and ident.lower() not in historical_updated
-                ]
-                if not other_idents:
-                    violations.append(
-                        Violation(
-                            "UPDATED_AS_NEW_RELEASE",
-                            (
-                                f"`{meta['id']}` 为历史条目更新（原创建于 {created_str or '窗口前'}，"
-                                f"更新于 {meta.get('last_modified') or '本期'}），不得写成「本周发布/新发布」"
-                            ),
-                            excerpt=clause[:140],
+            for sub in subclauses:
+                spans = _find_identifier_mentions(sub, known_orgs, extra_known_ids=known_ids)
+                sub_entries.append((sub, spans, list(prev_active_idents)))
+
+                for um in _UPDATE_CONTEXT_RE.finditer(sub):
+                    if spans:
+                        u_targets = _attribute_release_claim(
+                            sub, um.start(), um.end(), spans, prev_active_idents
                         )
+                        if not u_targets:
+                            following = [item for item in spans if item[0] >= um.end()]
+                            if following:
+                                u_targets = _collect_coordinated_following(sub, following)
+                        idents_with_update_context.update(u_targets)
+                    elif prev_active_idents:
+                        idents_with_update_context.update(prev_active_idents)
+
+                if spans:
+                    prev_active_idents = _collect_coordinated_preceding(sub, spans)
+
+            reported_in_cell: set[str] = set()
+            for sub, spans, carry_idents in sub_entries:
+                # 5a-1. Explicit ISO false release date inside current window
+                for m in _CLAIMED_RELEASE_DATE_RE.finditer(sub):
+                    claimed = m.group(1) or m.group(2)
+                    claimed_d = _parse_date(claimed)
+                    if claimed_d is None:
+                        continue
+                    targets = _attribute_release_claim(
+                        sub, m.start(), m.end(), spans, carry_idents
                     )
+                    for ident_low in targets:
+                        if ident_low not in historical_updated or ident_low in reported_in_cell:
+                            continue
+                        meta = historical_updated[ident_low]
+                        created_str = meta.get("created_at") or ""
+                        created_d = _parse_date(created_str)
+                        if (
+                            created_d is not None
+                            and claimed_d != created_d
+                            and (window_start is None or claimed_d >= window_start)
+                        ):
+                            violations.append(
+                                Violation(
+                                    "UPDATED_AS_NEW_RELEASE",
+                                    (
+                                        f"`{meta['id']}` 原创建于 {created_str}（本期仅为仓库更新），"
+                                        f"正文将其写成于 {claimed} 发布，请改为说明原发布日期与本期更新内容"
+                                    ),
+                                    excerpt=cell[:140],
+                                )
+                            )
+                            reported_in_cell.add(ident_low)
+
+                # 5a-2. Explicit Chinese month/day (with optional year) false release date
+                for m in _CLAIMED_MONTH_DAY_RELEASE_RE.finditer(sub):
+                    year_raw = m.group(1) or m.group(4)
+                    month = int(m.group(2) or m.group(5))
+                    day = int(m.group(3) or m.group(6))
+                    if year_raw:
+                        claimed_year = int(year_raw)
+                    elif (
+                        window_start is not None
+                        and window_end is not None
+                        and window_start.year < window_end.year
+                        and month == 12
+                    ):
+                        claimed_year = window_start.year
+                    else:
+                        claimed_year = ref_year
+                    try:
+                        claimed_d = date(claimed_year, month, day)
+                    except ValueError:
+                        continue
+                    targets = _attribute_release_claim(
+                        sub, m.start(), m.end(), spans, carry_idents
+                    )
+                    for ident_low in targets:
+                        if ident_low not in historical_updated or ident_low in reported_in_cell:
+                            continue
+                        meta = historical_updated[ident_low]
+                        created_str = meta.get("created_at") or ""
+                        created_d = _parse_date(created_str)
+                        if (
+                            created_d is not None
+                            and claimed_d != created_d
+                            and (window_start is None or claimed_d >= window_start)
+                        ):
+                            violations.append(
+                                Violation(
+                                    "UPDATED_AS_NEW_RELEASE",
+                                    (
+                                        f"`{meta['id']}` 原创建于 {created_str}（本期仅为仓库更新），"
+                                        f"正文将其写成 {month}月{day}日 发布，请改为说明原发布日期与本期更新内容"
+                                    ),
+                                    excerpt=cell[:140],
+                                )
+                            )
+                            reported_in_cell.add(ident_low)
+
+                # 5b. Generic "本周发布 / 新发布 / 首次发布" without update/original-date qualifier
+                for m in _FALSE_NEW_RELEASE_RE.finditer(sub):
+                    targets = _attribute_release_claim(
+                        sub, m.start(), m.end(), spans, carry_idents
+                    )
+                    for ident_low in targets:
+                        if ident_low not in historical_updated or ident_low in reported_in_cell:
+                            continue
+                        if ident_low in idents_with_update_context:
+                            continue
+                        meta = historical_updated[ident_low]
+                        created_str = meta.get("created_at") or ""
+                        violations.append(
+                            Violation(
+                                "UPDATED_AS_NEW_RELEASE",
+                                (
+                                    f"`{meta['id']}` 为历史条目更新（原创建于 {created_str or '窗口前'}，"
+                                    f"更新于 {meta.get('last_modified') or '本期'}），不得写成「本周发布/新发布」"
+                                ),
+                                excerpt=cell[:140],
+                            )
+                        )
+                        reported_in_cell.add(ident_low)
 
     # 6. Internal tone & pipeline self-reference forbidden phrases
     for lineno, line in enumerate(text.splitlines(), 1):
@@ -916,14 +1269,42 @@ def format_feedback_prompt(violations: list[Violation]) -> str:
 
 
 _ISSUE_WEEK_RE = re.compile(r"^W(\d+)$", re.IGNORECASE)
-_URL_IDENT_RE = re.compile(
-    r"(?:huggingface\.co/(?:datasets/)?|github\.com/|modelscope\.cn/datasets/)"
-    r"([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)",
-    re.IGNORECASE,
-)
-_URL_NON_REPO_SEGMENTS = frozenset(
-    {"blob", "tree", "issues", "pull", "releases", "commit", "actions", "wiki", "discussions"}
-)
+
+
+def find_series_abbreviation_warnings(
+    insights_text: str,
+    report: Mapping[str, Any],
+) -> list[Violation]:
+    """Return non-blocking warnings for cited series prefixes matched against >=2 variants."""
+    text = str(insights_text or "")
+    if not text.strip() or not isinstance(report, Mapping):
+        return []
+    index = _build_scan_index(dict(report))
+    known_ids: dict[str, str] = index["known_ids"]
+    known_orgs: set[str] = index["known_orgs"]
+    if not known_ids:
+        return []
+
+    warnings: list[Violation] = []
+    for ident in _extract_cited_identifiers(text, known_orgs):
+        if ident.lower() in known_ids:
+            continue
+        variants = _find_series_prefix_variants(ident, known_ids)
+        if len(variants) < 2:
+            continue
+        shown = "、".join(f"`{v}`" for v in variants[:3])
+        suffix = f" 等 {len(variants)} 个完整条目" if len(variants) > 3 else f" 共 {len(variants)} 个完整条目"
+        warnings.append(
+            Violation(
+                "SERIES_ABBREVIATION_IDENTIFIER",
+                (
+                    f"正文引用了系列简称 `{ident}`（匹配当期 {shown}{suffix}），"
+                    "已作为系列合称放行；建议在正文或首次提及时优先写出完整标识"
+                ),
+                excerpt=ident,
+            )
+        )
+    return warnings
 
 
 def _extract_all_identifiers_from_text(text: str, known_orgs: set[str]) -> list[str]:
@@ -948,7 +1329,11 @@ def _extract_all_identifiers_from_text(text: str, known_orgs: set[str]) -> list[
     for m in _URL_IDENT_RE.finditer(text):
         ident = m.group(1).rstrip(".,;:!?）)]】")
         parts = ident.split("/", 1)
-        if len(parts) == 2 and parts[1].lower() not in _URL_NON_REPO_SEGMENTS:
+        if (
+            len(parts) == 2
+            and parts[0].lower() not in _URL_NON_ORG_SEGMENTS
+            and parts[1].lower() not in _URL_NON_REPO_SEGMENTS
+        ):
             if _is_candidate_identifier(ident, known_orgs, backticked=True):
                 _add(ident)
 
