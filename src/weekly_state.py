@@ -28,6 +28,12 @@ _DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _REPORT_JSON_RE = re.compile(r"^intel_report_(\d{4}-\d{2}-\d{2})\.json$")
 _PROMPT_MD_RE = re.compile(r"^intel_report_(\d{4}-\d{2}-\d{2})_insights_prompt\.md$")
 EXCLUDED_FILENAMES = frozenset({"watermarks.json"})
+ALLOWED_CACHE_FILENAMES = (
+    "epoch_benchmarks_last_ok.json",
+    "swebench_last_ok.json",
+    "ats_jobs_last_ok.json",
+    "expert_marketplace_last_ok.json",
+)
 
 
 def _is_valid_sqlite(path: Path) -> bool:
@@ -109,6 +115,17 @@ def stage_state(
         shutil.copy2(report_src, report_dest)
         staged.append(rel.as_posix())
 
+    cache_src_dir = data_dir / "cache"
+    if cache_src_dir.is_dir() and not cache_src_dir.is_symlink():
+        for fname in ALLOWED_CACHE_FILENAMES:
+            src_f = cache_src_dir / fname
+            if src_f.is_file() and not src_f.is_symlink() and src_f.stat().st_size > 0:
+                rel = Path("cache") / fname
+                dst_f = dest_dir / rel
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_f, dst_f)
+                staged.append(rel.as_posix())
+
     return {"staged": staged, "skipped": skipped}
 
 
@@ -177,6 +194,21 @@ def restore_state(
         shutil.copy2(report_src, report_dest)
         restored.append(rel.as_posix())
 
+    cache_root = root / "cache"
+    if cache_root.is_dir() and not cache_root.is_symlink():
+        for fname in ALLOWED_CACHE_FILENAMES:
+            src_f = cache_root / fname
+            if not src_f.exists() and not src_f.is_symlink():
+                continue
+            if _is_safe_regular_file(src_f, root_resolved) and src_f.stat().st_size > 0:
+                rel = Path("cache") / fname
+                dst_f = data_dir / rel
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_f, dst_f)
+                restored.append(rel.as_posix())
+            else:
+                skipped.append(f"cache/{fname} (unsafe path)")
+
     return {"restored": restored, "skipped": skipped}
 
 
@@ -236,6 +268,7 @@ def _resume_allowed_files(date_str: str) -> tuple[str, ...]:
         f"intel_report_{date_str}_insights_prompt.md",
         f"intel_report_{date_str}_changes.md",
         f"intel_report_{date_str}_anomalies.md",
+        "halflife_snapshot.json",
         "scan_degrade_reasons.txt",
         "alerts.json",
         "window_gaps.md",
@@ -341,7 +374,36 @@ def restore_resume_evidence(
             shutil.copy2(prev_src, prev_dest / prev_src.name)
             restored.append(f"reports/{date_str}/{prev_src.name}")
 
-    return {"date": target_date, "restored": restored, "skipped": skipped}
+    # Restore radar.db if the evidence artifact captured it alongside reports/
+    db_candidates = [
+        source_dir / "radar.db",
+        source_dir / "data" / "radar.db",
+    ]
+    for entry in source_dir.iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            db_candidates.append(entry / "radar.db")
+            db_candidates.append(entry / "data" / "radar.db")
+    for db_src in db_candidates:
+        if db_src.exists() or db_src.is_symlink():
+            if _is_valid_sqlite(db_src) and _is_safe_regular_file(db_src, root_resolved):
+                data_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(db_src, data_dir / "radar.db")
+                restored.append("radar.db")
+                break
+            skipped.append("radar.db (invalid sqlite or unsafe path)")
+            break
+
+    is_backfill = False
+    try:
+        loaded_target = json.loads((target_dest / f"intel_report_{target_date}.json").read_text(encoding="utf-8"))
+        if isinstance(loaded_target, Mapping):
+            period = loaded_target.get("period")
+            if isinstance(period, Mapping):
+                is_backfill = bool(period.get("backfill"))
+    except (OSError, json.JSONDecodeError):
+        is_backfill = False
+
+    return {"date": target_date, "is_backfill": is_backfill, "restored": restored, "skipped": skipped}
 
 
 def select_latest_state_run_id(

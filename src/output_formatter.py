@@ -163,8 +163,11 @@ class DualOutputFormatter:
         hn_stories = (data.get("hn_activity") or {}).get("stories") if isinstance(data.get("hn_activity"), dict) else []
         raw_warnings = data.get("data_quality_warnings") or []
         data_quality_warnings = [str(w) for w in raw_warnings if str(w).strip()]
+        halflife_snapshot = data.get("halflife_snapshot")
+        hl_bench = (halflife_snapshot or {}).get("benchmark_saturation") or {}
+        hl_demand = (halflife_snapshot or {}).get("demand_signals_public") or {}
 
-        return {
+        result = {
             "generated_at": generated_at.isoformat(),
             "scan_started_at": data.get("scan_started_at"),
             "scan_duration_seconds": data.get("scan_duration_seconds"),
@@ -195,6 +198,17 @@ class DualOutputFormatter:
                 "semantic_scholar_count": len(data.get("semantic_scholar_papers") or []),
                 "gh_trending_count": len((data.get("gh_trending") or {}).get("repos", [])),
                 "producthunt_count": len((data.get("producthunt") or {}).get("products", [])),
+                **(
+                    {
+                        "benchmark_curves_count": int(hl_bench.get("total_parsed_curves") or 0),
+                        "ats_data_eval_roles": int((hl_demand.get("ats") or {}).get("data_eval_roles_total") or 0),
+                        "marketplace_active_projects": int(
+                            (hl_demand.get("expert_marketplace") or {}).get("active_projects_total") or 0
+                        ),
+                    }
+                    if halflife_snapshot
+                    else {}
+                ),
             },
             "labs_activity": cleaned_labs,
             "vendor_activity": cleaned_vendor,
@@ -213,6 +227,9 @@ class DualOutputFormatter:
             "gh_trending": data.get("gh_trending"),
             "producthunt": data.get("producthunt"),
         }
+        if halflife_snapshot is not None:
+            result["halflife_snapshot"] = halflife_snapshot
+        return result
 
     def _count_github_stats(self, github_activity: list) -> dict:
         """Count GitHub statistics.

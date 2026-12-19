@@ -214,8 +214,23 @@ jobs:
           resume_date="$(python3 src/weekly_state.py restore-resume \
             --source "${RUNNER_TEMP}/weekly-resume-in" \
             --data-dir "${RADAR_DIR}/data")"
+          is_backfill="$(python3 - "${RADAR_DIR}/data/reports/${resume_date}/intel_report_${resume_date}.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          val = False
+          if p.is_file():
+              try:
+                  d = json.loads(p.read_text(encoding="utf-8"))
+                  val = bool((d.get("period") or {}).get("backfill"))
+              except Exception:
+                  val = False
+          print("true" if val else "false")
+          PY
+          )"
           echo "resume_date=${resume_date}" >> "$GITHUB_OUTPUT"
-          echo "Restored resume evidence for ${resume_date} from run ${{ steps.run_mode.outputs.resume_run_id }}."
+          echo "is_backfill=${is_backfill}" >> "$GITHUB_OUTPUT"
+          echo "Restored resume evidence for ${resume_date} (is_backfill=${is_backfill}) from run ${{ steps.run_mode.outputs.resume_run_id }}."
 
       - name: Generate and open the website PR
         env:
@@ -242,7 +257,7 @@ jobs:
           bash run_weekly.sh "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/weekly-run.log"
 
       - name: Stage live scan state for next run
-        if: success() && steps.run_mode.outputs.is_live == 'true'
+        if: success() && (steps.run_mode.outputs.is_live == 'true' || (steps.run_mode.outputs.is_resume == 'true' && steps.restore_resume.outputs.is_backfill != 'true'))
         shell: bash
         run: |
           set -euo pipefail
@@ -252,7 +267,7 @@ jobs:
             --dest "${RUNNER_TEMP}/weekly-state-out"
 
       - name: Upload live scan state
-        if: success() && steps.run_mode.outputs.is_live == 'true'
+        if: success() && (steps.run_mode.outputs.is_live == 'true' || (steps.run_mode.outputs.is_resume == 'true' && steps.restore_resume.outputs.is_backfill != 'true'))
         uses: actions/upload-artifact@v4
         with:
           name: weekly-insights-state
@@ -267,6 +282,8 @@ jobs:
           name: weekly-insights-${{ github.run_id }}
           if-no-files-found: ignore
           path: |
+            data/radar.db
+            data/reports/**/halflife_snapshot.json
             data/reports/**/radar_scan.log
             data/reports/**/radar_scan.retry.log
             data/reports/**/insights_analysis.log

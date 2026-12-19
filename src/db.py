@@ -1,11 +1,14 @@
 """Database operations for AI Dataset Radar."""
 
+import json
 import os
 import sqlite3
+import statistics
 import threading
+from collections import Counter
 from contextlib import contextmanager
-from datetime import datetime, timedelta
-from typing import List, Optional
+from datetime import date as _date, datetime, timedelta
+from typing import Any, List, Mapping, Optional, Sequence
 
 from utils.logging_config import get_logger
 
@@ -219,6 +222,69 @@ class RadarDatabase:
             )
         """)
 
+        # ATS public job board snapshots (P0 Half-Life demand-side tracking — internal only)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS ats_job_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                board_key TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                org_group TEXT NOT NULL,
+                domain_id TEXT NOT NULL,
+                published_at TEXT,
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL,
+                closed_at TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                UNIQUE(board_key, job_id)
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS ats_snapshot_runs (
+                snapshot_date TEXT PRIMARY KEY,
+                boards_succeeded INTEGER NOT NULL DEFAULT 0,
+                data_eval_roles_total INTEGER NOT NULL DEFAULT 0,
+                new_count INTEGER NOT NULL DEFAULT 0,
+                closed_count INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+
+        # Overseas expert marketplace project snapshots (P0 — internal only)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS marketplace_project_snapshots (
+                project_id TEXT PRIMARY KEY,
+                domain_id TEXT NOT NULL,
+                date_posted TEXT,
+                valid_through TEXT,
+                rate_min_usd REAL,
+                rate_max_usd REAL,
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL,
+                disappeared_at TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS marketplace_snapshot_runs (
+                snapshot_date TEXT PRIMARY KEY,
+                active_count INTEGER NOT NULL DEFAULT 0,
+                new_count INTEGER NOT NULL DEFAULT 0,
+                closed_count INTEGER NOT NULL DEFAULT 0,
+                summary_json TEXT
+            )
+        """)
+
+        # Benchmark saturation snapshots (P0 — Epoch AI + SWE-bench)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS benchmark_saturation_snapshots (
+                snapshot_date TEXT PRIMARY KEY,
+                latest_eval_date TEXT,
+                median_2025_2026_months REAL,
+                summary_json TEXT
+            )
+        """)
+
         # Create indices for better query performance
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_daily_stats_date ON daily_stats(date)")
         cursor.execute(
@@ -231,6 +297,12 @@ class RadarDatabase:
         )
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_sota_model_datasets_dataset ON sota_model_datasets(dataset_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ats_jobs_active ON ats_job_snapshots(board_key, is_active)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mkt_projects_active ON marketplace_project_snapshots(is_active)"
         )
 
     # Dataset operations
@@ -429,23 +501,122 @@ class RadarDatabase:
         self,
         dataset_db_id: int,
         days: int = 30,
+        as_of_date: Optional[str] = None,
     ) -> list[dict]:
-        """Get download history for a dataset."""
+        """Get download history for a dataset up to ``as_of_date`` (default today)."""
         conn = self._get_connection()
         cursor = conn.cursor()
-        cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+        anchor = datetime.strptime(as_of_date[:10], "%Y-%m-%d") if as_of_date else datetime.now()
+        cutoff = (anchor - timedelta(days=days)).strftime("%Y-%m-%d")
+        upper = anchor.strftime("%Y-%m-%d")
 
         cursor.execute(
             """
             SELECT * FROM daily_stats
-            WHERE dataset_id = ? AND date >= ?
+            WHERE dataset_id = ? AND date >= ? AND date <= ?
             ORDER BY date ASC
             """,
-            (dataset_db_id, cutoff),
+            (dataset_db_id, cutoff, upper),
         )
         rows = cursor.fetchall()
 
         return [dict(row) for row in rows]
+
+    def get_previous_stats_before(
+        self,
+        dataset_ids: Sequence[str],
+        before_date: str,
+        *,
+        source: Optional[str] = None,
+        max_lookback_days: int = 60,
+    ) -> dict[str, dict[str, Any]]:
+        """Return the latest ``daily_stats`` snapshot strictly before ``before_date`` per dataset ID."""
+        clean_ids = [str(did).strip() for did in dataset_ids if str(did or "").strip()]
+        if not clean_ids or not before_date:
+            return {}
+
+        anchor = datetime.strptime(before_date[:10], "%Y-%m-%d")
+        cutoff = (anchor - timedelta(days=max_lookback_days)).strftime("%Y-%m-%d")
+        upper = anchor.strftime("%Y-%m-%d")
+
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        placeholders = ",".join(["?"] * len(clean_ids))
+        params: list[Any] = list(clean_ids)
+        source_clause = ""
+        if source:
+            source_clause = " AND d.source = ?"
+            params.append(source)
+        params.extend([cutoff, upper])
+
+        cursor.execute(
+            f"""
+            SELECT d.dataset_id, d.source, s.date, s.downloads, s.likes
+            FROM datasets d
+            JOIN daily_stats s ON d.id = s.dataset_id
+            WHERE d.dataset_id IN ({placeholders}){source_clause}
+              AND s.date >= ? AND s.date < ?
+            ORDER BY d.dataset_id ASC, s.date DESC
+            """,
+            params,
+        )
+        prev_by_id: dict[str, dict[str, Any]] = {}
+        for row in cursor.fetchall():
+            did = row["dataset_id"]
+            if did not in prev_by_id:
+                prev_by_id[did] = {
+                    "date": row["date"],
+                    "downloads": row["downloads"] or 0,
+                    "likes": row["likes"] or 0,
+                    "source": row["source"],
+                }
+        return prev_by_id
+
+    def get_download_movers(
+        self,
+        current_datasets: Sequence[Mapping[str, Any]],
+        current_date: str,
+        *,
+        max_lookback_days: int = 60,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Compute Download Movers by comparing ``current_datasets`` against prior ``daily_stats`` in ``radar.db``."""
+        if not current_datasets or not current_date:
+            return []
+
+        curr_by_id: dict[str, Mapping[str, Any]] = {}
+        for ds in current_datasets:
+            if not isinstance(ds, Mapping):
+                continue
+            did = str(ds.get("id") or ds.get("dataset_id") or "").strip()
+            if did:
+                curr_by_id[did] = ds
+
+        prev_map = self.get_previous_stats_before(
+            list(curr_by_id.keys()),
+            before_date=current_date,
+            max_lookback_days=max_lookback_days,
+        )
+        movers: list[dict[str, Any]] = []
+        for did, prev in prev_map.items():
+            prev_dl = int(prev.get("downloads") or 0)
+            curr_dl = int(curr_by_id[did].get("downloads") or 0)
+            delta = curr_dl - prev_dl
+            if delta == 0:
+                continue
+            growth = (delta / prev_dl * 100.0) if prev_dl > 0 else float("inf")
+            movers.append(
+                {
+                    "id": did,
+                    "prev_downloads": prev_dl,
+                    "curr_downloads": curr_dl,
+                    "delta": delta,
+                    "growth_pct": growth,
+                    "prev_date": prev.get("date", ""),
+                }
+            )
+        movers.sort(key=lambda x: abs(x["delta"]), reverse=True)
+        return movers[:limit]
 
     # Model operations
     def upsert_model(
@@ -610,6 +781,7 @@ class RadarDatabase:
         min_growth: float = 0.5,
         days: int = 7,
         limit: int = 20,
+        as_of_date: Optional[str] = None,
     ) -> list[dict]:
         """Get datasets with growth above threshold.
 
@@ -617,13 +789,14 @@ class RadarDatabase:
             min_growth: Minimum growth rate (0.5 = 50%).
             days: Use 7 or 30 day growth.
             limit: Maximum results to return.
+            as_of_date: Target date YYYY-MM-DD (defaults to today).
 
         Returns:
             List of datasets with their trend data and current downloads.
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = as_of_date[:10] if as_of_date else datetime.now().strftime("%Y-%m-%d")
 
         growth_column = _get_growth_column(days)
 
@@ -649,6 +822,7 @@ class RadarDatabase:
         threshold: int = 1000,
         days: int = 7,
         limit: int = 20,
+        as_of_date: Optional[str] = None,
     ) -> list[dict]:
         """Get datasets that broke through from near-zero to significant downloads.
 
@@ -658,14 +832,16 @@ class RadarDatabase:
             threshold: Download count to consider as "breakthrough" (default: 1000).
             days: Lookback period for detecting breakthroughs.
             limit: Maximum results to return.
+            as_of_date: Target date YYYY-MM-DD (defaults to today).
 
         Returns:
             List of breakthrough datasets with growth details.
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        today = datetime.now().strftime("%Y-%m-%d")
-        cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+        anchor = datetime.strptime(as_of_date[:10], "%Y-%m-%d") if as_of_date else datetime.now()
+        today = anchor.strftime("%Y-%m-%d")
+        cutoff = (anchor - timedelta(days=days)).strftime("%Y-%m-%d")
 
         cursor.execute(
             """
@@ -692,6 +868,7 @@ class RadarDatabase:
         days: int = 7,
         limit: int = 20,
         min_downloads: int = 0,
+        as_of_date: Optional[str] = None,
     ) -> list[dict]:
         """Get datasets sorted by absolute download increase.
 
@@ -699,13 +876,14 @@ class RadarDatabase:
             days: Period for growth calculation.
             limit: Maximum results.
             min_downloads: Minimum current downloads to include.
+            as_of_date: Target date YYYY-MM-DD (defaults to today).
 
         Returns:
             List of datasets sorted by download increase.
         """
         conn = self._get_connection()
         cursor = conn.cursor()
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = as_of_date[:10] if as_of_date else datetime.now().strftime("%Y-%m-%d")
 
         growth_column = _get_growth_column(days)
 
@@ -735,17 +913,36 @@ class RadarDatabase:
         self,
         dataset_db_id: int,
         days: int = 7,
+        as_of_date: Optional[str] = None,
+        max_gap_days: Optional[int] = None,
     ) -> Optional[float]:
         """Calculate download growth rate for a dataset.
+
+        First checks the exact ``days + 1`` lookback window; when weekly runs are
+        spaced slightly farther apart (e.g. 8–14 days for a 7-day cadence), widens
+        up to ``max_gap_days`` to compare against the latest prior snapshot.
 
         Args:
             dataset_db_id: Database ID of the dataset.
             days: Number of days to calculate growth over.
+            as_of_date: Target date YYYY-MM-DD (defaults to today).
+            max_gap_days: Maximum lookback days fallback for irregular weekly runs.
 
         Returns:
             Growth rate as a decimal (0.5 = 50% growth), or None if insufficient data.
         """
-        history = self.get_stats_history(dataset_db_id, days=days + 1)
+        history = self.get_stats_history(dataset_db_id, days=days + 1, as_of_date=as_of_date)
+
+        if len(history) < 2:
+            fallback_days = max_gap_days if max_gap_days is not None else (
+                max(days + 1, 14) if days <= 7 else days + 7
+            )
+            if fallback_days > days + 1:
+                widened = self.get_stats_history(
+                    dataset_db_id, days=fallback_days, as_of_date=as_of_date
+                )
+                if len(widened) >= 2:
+                    history = widened[-2:]
 
         if len(history) < 2:
             return None
@@ -1005,6 +1202,321 @@ class RadarDatabase:
         rows = cursor.fetchall()
 
         return [dict(row) for row in rows]
+
+    # ── P0 Half-Life Observatory snapshot persistence (ATS, Marketplace, Benchmarks) ──
+
+    def record_ats_snapshot(
+        self,
+        *,
+        snapshot_date: str,
+        matched_jobs: Sequence[Mapping[str, Any]],
+        succeeded_board_keys: Sequence[str],
+    ) -> dict[str, Any]:
+        """Persist ATS role snapshot and compute weekly new/closed churn for succeeded boards only."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COUNT(*) AS c FROM ats_snapshot_runs WHERE snapshot_date < ?",
+            (snapshot_date,),
+        )
+        has_prior_run = (cursor.fetchone()["c"] or 0) > 0
+
+        succeeded_set = {str(k) for k in succeeded_board_keys if k}
+        prev_active: dict[tuple[str, str], dict[str, Any]] = {}
+        if succeeded_set:
+            placeholders = ",".join(["?"] * len(succeeded_set))
+            cursor.execute(
+                f"""
+                SELECT board_key, job_id, org_group, domain_id
+                FROM ats_job_snapshots
+                WHERE is_active = 1 AND board_key IN ({placeholders})
+                """,
+                list(succeeded_set),
+            )
+            for row in cursor.fetchall():
+                prev_active[(row["board_key"], row["job_id"])] = dict(row)
+
+        curr_keys: set[tuple[str, str]] = set()
+        new_count = 0
+        closed_count = 0
+        group_net: Counter[str] = Counter()
+        domain_new: Counter[str] = Counter()
+        domain_closed: Counter[str] = Counter()
+
+        with self._transaction() as tx:
+            c = tx.cursor()
+            for row in matched_jobs:
+                bk = str(row.get("board_key") or "")
+                jid = str(row.get("job_id") or "")
+                if not bk or not jid:
+                    continue
+                org_group = str(row.get("org_group") or "data_organizations")
+                domain_id = str(row.get("domain_id") or "human_data_ops")
+                pub = str(row.get("published_at") or "")
+                key = (bk, jid)
+                curr_keys.add(key)
+
+                if has_prior_run and key not in prev_active:
+                    new_count += 1
+                    group_net[org_group] += 1
+                    domain_new[domain_id] += 1
+
+                c.execute(
+                    """
+                    INSERT INTO ats_job_snapshots
+                        (board_key, job_id, org_group, domain_id, published_at, first_seen, last_seen, closed_at, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1)
+                    ON CONFLICT(board_key, job_id) DO UPDATE SET
+                        org_group = excluded.org_group,
+                        domain_id = excluded.domain_id,
+                        last_seen = excluded.last_seen,
+                        closed_at = NULL,
+                        is_active = 1
+                    """,
+                    (bk, jid, org_group, domain_id, pub, snapshot_date, snapshot_date),
+                )
+
+            # Only mark roles closed on boards that succeeded in this run
+            if has_prior_run:
+                for key, prev_row in prev_active.items():
+                    if key not in curr_keys:
+                        closed_count += 1
+                        group_net[prev_row["org_group"]] -= 1
+                        domain_closed[prev_row["domain_id"]] += 1
+                        c.execute(
+                            """
+                            UPDATE ats_job_snapshots
+                            SET is_active = 0, closed_at = ?
+                            WHERE board_key = ? AND job_id = ?
+                            """,
+                            (snapshot_date, key[0], key[1]),
+                        )
+
+            c.execute(
+                """
+                INSERT INTO ats_snapshot_runs
+                    (snapshot_date, boards_succeeded, data_eval_roles_total, new_count, closed_count)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(snapshot_date) DO UPDATE SET
+                    boards_succeeded = excluded.boards_succeeded,
+                    data_eval_roles_total = excluded.data_eval_roles_total,
+                    new_count = excluded.new_count,
+                    closed_count = excluded.closed_count
+                """,
+                (snapshot_date, len(succeeded_set), len(curr_keys), new_count, closed_count),
+            )
+
+        return {
+            "is_baseline": not has_prior_run,
+            "new_count": new_count,
+            "closed_count": closed_count,
+            "group_net": dict(group_net),
+            "domain_new": dict(domain_new),
+            "domain_closed": dict(domain_closed),
+        }
+
+    def get_marketplace_projects_map(self) -> dict[str, dict[str, Any]]:
+        """Return all known marketplace project rows keyed by ``project_id``."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM marketplace_project_snapshots")
+        return {row["project_id"]: dict(row) for row in cursor.fetchall()}
+
+    def record_marketplace_snapshot(
+        self,
+        *,
+        snapshot_date: str,
+        projects: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """Persist current active expert marketplace listings and compute weekly churn & closed lifespans."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COUNT(*) AS c FROM marketplace_snapshot_runs WHERE snapshot_date < ?",
+            (snapshot_date,),
+        )
+        has_prior_run = (cursor.fetchone()["c"] or 0) > 0
+
+        cursor.execute("SELECT * FROM marketplace_project_snapshots WHERE is_active = 1")
+        prev_active = {row["project_id"]: dict(row) for row in cursor.fetchall()}
+
+        curr_ids: set[str] = set()
+        new_count = 0
+        closed_count = 0
+        domain_new: Counter[str] = Counter()
+        domain_closed: Counter[str] = Counter()
+
+        with self._transaction() as tx:
+            c = tx.cursor()
+            for item in projects:
+                pid = str(item.get("project_id") or "").strip()
+                if not pid:
+                    continue
+                curr_ids.add(pid)
+                domain_id = str(item.get("domain_id") or "other_specialist")
+                date_posted = str(item.get("date_posted") or "")
+                valid_through = str(item.get("valid_through") or "")
+                rate_min = item.get("rate_min_usd")
+                rate_max = item.get("rate_max_usd")
+
+                if has_prior_run and pid not in prev_active:
+                    new_count += 1
+                    domain_new[domain_id] += 1
+
+                c.execute(
+                    """
+                    INSERT INTO marketplace_project_snapshots
+                        (project_id, domain_id, date_posted, valid_through, rate_min_usd, rate_max_usd,
+                         first_seen, last_seen, disappeared_at, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)
+                    ON CONFLICT(project_id) DO UPDATE SET
+                        domain_id = excluded.domain_id,
+                        date_posted = COALESCE(NULLIF(excluded.date_posted, ''), marketplace_project_snapshots.date_posted),
+                        valid_through = COALESCE(NULLIF(excluded.valid_through, ''), marketplace_project_snapshots.valid_through),
+                        rate_min_usd = COALESCE(excluded.rate_min_usd, marketplace_project_snapshots.rate_min_usd),
+                        rate_max_usd = COALESCE(excluded.rate_max_usd, marketplace_project_snapshots.rate_max_usd),
+                        last_seen = excluded.last_seen,
+                        disappeared_at = NULL,
+                        is_active = 1
+                    """,
+                    (
+                        pid,
+                        domain_id,
+                        date_posted,
+                        valid_through,
+                        rate_min,
+                        rate_max,
+                        snapshot_date,
+                        snapshot_date,
+                    ),
+                )
+
+            if has_prior_run:
+                for pid, prev_row in prev_active.items():
+                    if pid not in curr_ids:
+                        closed_count += 1
+                        domain_closed[prev_row["domain_id"]] += 1
+                        c.execute(
+                            """
+                            UPDATE marketplace_project_snapshots
+                            SET is_active = 0, disappeared_at = ?
+                            WHERE project_id = ?
+                            """,
+                            (snapshot_date, pid),
+                        )
+
+            c.execute(
+                """
+                INSERT INTO marketplace_snapshot_runs
+                    (snapshot_date, active_count, new_count, closed_count, summary_json)
+                VALUES (?, ?, ?, ?, NULL)
+                ON CONFLICT(snapshot_date) DO UPDATE SET
+                    active_count = excluded.active_count,
+                    new_count = excluded.new_count,
+                    closed_count = excluded.closed_count
+                """,
+                (snapshot_date, len(curr_ids), new_count, closed_count),
+            )
+
+        # Compute closed-project lifespan in weeks (using date_posted if present, else first_seen)
+        cursor.execute(
+            """
+            SELECT date_posted, first_seen, disappeared_at
+            FROM marketplace_project_snapshots
+            WHERE is_active = 0 AND disappeared_at IS NOT NULL
+            """
+        )
+        lifespans: list[float] = []
+        for row in cursor.fetchall():
+            start_raw = (row["date_posted"] or row["first_seen"] or "")[:10]
+            end_raw = (row["disappeared_at"] or "")[:10]
+            if len(start_raw) == 10 and len(end_raw) == 10:
+                try:
+                    days_open = (_date.fromisoformat(end_raw) - _date.fromisoformat(start_raw)).days
+                    if days_open >= 0:
+                        lifespans.append(days_open / 7.0)
+                except ValueError:
+                    pass
+
+        return {
+            "is_baseline": not has_prior_run,
+            "new_count": new_count,
+            "closed_count": closed_count,
+            "domain_new": dict(domain_new),
+            "domain_closed": dict(domain_closed),
+            "lifespan_median_weeks": statistics.median(lifespans) if lifespans else None,
+            "closed_sample_count": len(lifespans),
+        }
+
+    def save_marketplace_summary(self, snapshot_date: str, summary: Mapping[str, Any]) -> None:
+        """Persist anonymized marketplace summary JSON for graceful 403/timeout fallback."""
+        with self._transaction() as tx:
+            tx.cursor().execute(
+                """
+                INSERT INTO marketplace_snapshot_runs
+                    (snapshot_date, active_count, new_count, closed_count, summary_json)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(snapshot_date) DO UPDATE SET
+                    active_count = excluded.active_count,
+                    new_count = excluded.new_count,
+                    closed_count = excluded.closed_count,
+                    summary_json = excluded.summary_json
+                """,
+                (
+                    snapshot_date,
+                    int(summary.get("active_projects_total") or 0),
+                    int(summary.get("new_projects_this_week") or 0),
+                    int(summary.get("closed_projects_this_week") or 0),
+                    json.dumps(summary, ensure_ascii=False),
+                ),
+            )
+
+    def get_latest_marketplace_summary(self) -> Optional[dict[str, Any]]:
+        """Load the most recent successful anonymized marketplace summary JSON."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT summary_json FROM marketplace_snapshot_runs
+            WHERE summary_json IS NOT NULL
+            ORDER BY snapshot_date DESC
+            LIMIT 1
+            """
+        )
+        row = cursor.fetchone()
+        if not row or not row["summary_json"]:
+            return None
+        try:
+            loaded = json.loads(row["summary_json"])
+            return loaded if isinstance(loaded, dict) else None
+        except json.JSONDecodeError:
+            return None
+
+    def save_benchmark_saturation_snapshot(
+        self,
+        snapshot_date: str,
+        summary: Mapping[str, Any],
+    ) -> None:
+        """Persist anonymized benchmark saturation summary snapshot."""
+        headline = summary.get("headline_metrics") or {}
+        with self._transaction() as tx:
+            tx.cursor().execute(
+                """
+                INSERT INTO benchmark_saturation_snapshots
+                    (snapshot_date, latest_eval_date, median_2025_2026_months, summary_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(snapshot_date) DO UPDATE SET
+                    latest_eval_date = excluded.latest_eval_date,
+                    median_2025_2026_months = excluded.median_2025_2026_months,
+                    summary_json = excluded.summary_json
+                """,
+                (
+                    snapshot_date,
+                    str(summary.get("latest_eval_date") or ""),
+                    headline.get("latest_median_months_50_to_85"),
+                    json.dumps(summary, ensure_ascii=False),
+                ),
+            )
 
 
 def get_database(config: dict) -> RadarDatabase:

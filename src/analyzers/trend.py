@@ -34,16 +34,17 @@ class TrendAnalyzer:
         self.analysis_config = self.config.get("analysis", {})
         self._last_recorded_ids: list[int] = []
 
-    def record_daily_stats(self, datasets: list[dict]) -> int:
+    def record_daily_stats(self, datasets: list[dict], date: Optional[str] = None) -> int:
         """Record daily statistics for a batch of datasets.
 
         Args:
             datasets: List of dataset dictionaries with downloads/likes info.
+            date: Optional snapshot date YYYY-MM-DD (defaults to today).
 
         Returns:
             Number of datasets recorded.
         """
-        recorded_ids = self.db.bulk_upsert_datasets_with_stats(datasets)
+        recorded_ids = self.db.bulk_upsert_datasets_with_stats(datasets, date=date)
         self._last_recorded_ids = recorded_ids
         return len(recorded_ids)
 
@@ -56,12 +57,14 @@ class TrendAnalyzer:
         self,
         days: Optional[list[int]] = None,
         dataset_ids: Optional[list[int]] = None,
+        as_of_date: Optional[str] = None,
     ) -> dict:
         """Calculate growth trends for all tracked datasets.
 
         Args:
             days: List of periods to calculate (default: [7, 30]).
             dataset_ids: Optional subset of dataset DB IDs to recalculate.
+            as_of_date: Target snapshot date YYYY-MM-DD (defaults to today).
 
         Returns:
             Summary of trend calculations.
@@ -74,7 +77,7 @@ class TrendAnalyzer:
             datasets = self.db.get_datasets_by_ids(target_ids)
         else:
             datasets = self.db.get_all_datasets(source="huggingface")
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = as_of_date[:10] if as_of_date else datetime.now().strftime("%Y-%m-%d")
 
         calculated = 0
         with_growth = 0
@@ -86,10 +89,10 @@ class TrendAnalyzer:
             growth_30d = None
 
             if 7 in days:
-                growth_7d = self.db.calculate_growth_rate(db_id, days=7)
+                growth_7d = self.db.calculate_growth_rate(db_id, days=7, as_of_date=today)
 
             if 30 in days:
-                growth_30d = self.db.calculate_growth_rate(db_id, days=30)
+                growth_30d = self.db.calculate_growth_rate(db_id, days=30, as_of_date=today)
 
             # Only record if we have at least one growth value
             if growth_7d is not None or growth_30d is not None:
@@ -118,6 +121,7 @@ class TrendAnalyzer:
         min_growth: Optional[float] = None,
         days: int = 7,
         limit: int = 20,
+        as_of_date: Optional[str] = None,
     ) -> list[dict]:
         """Get datasets with growth above threshold.
 
@@ -125,6 +129,7 @@ class TrendAnalyzer:
             min_growth: Minimum growth rate (0.5 = 50%). Uses config if None.
             days: Use 7-day or 30-day growth.
             limit: Maximum results.
+            as_of_date: Target snapshot date YYYY-MM-DD (defaults to today).
 
         Returns:
             List of rising datasets with growth info.
@@ -136,6 +141,7 @@ class TrendAnalyzer:
             min_growth=min_growth,
             days=days,
             limit=limit,
+            as_of_date=as_of_date,
         )
 
     def get_breakthrough_datasets(
@@ -143,6 +149,7 @@ class TrendAnalyzer:
         threshold: int = 1000,
         days: int = 7,
         limit: int = 10,
+        as_of_date: Optional[str] = None,
     ) -> list[dict]:
         """Get datasets that broke through from near-zero to significant downloads.
 
@@ -150,6 +157,7 @@ class TrendAnalyzer:
             threshold: Download count to consider as "breakthrough".
             days: Lookback period.
             limit: Maximum results.
+            as_of_date: Target snapshot date YYYY-MM-DD (defaults to today).
 
         Returns:
             List of breakthrough datasets.
@@ -158,6 +166,7 @@ class TrendAnalyzer:
             threshold=threshold,
             days=days,
             limit=limit,
+            as_of_date=as_of_date,
         )
 
     def get_top_growing_datasets(
@@ -165,6 +174,7 @@ class TrendAnalyzer:
         days: int = 7,
         limit: int = 10,
         min_downloads: int = 0,
+        as_of_date: Optional[str] = None,
     ) -> list[dict]:
         """Get datasets sorted by growth rate with download info.
 
@@ -172,6 +182,7 @@ class TrendAnalyzer:
             days: Period for growth calculation.
             limit: Maximum results.
             min_downloads: Minimum current downloads to include.
+            as_of_date: Target snapshot date YYYY-MM-DD (defaults to today).
 
         Returns:
             List of datasets sorted by growth rate.
@@ -180,14 +191,21 @@ class TrendAnalyzer:
             days=days,
             limit=limit,
             min_downloads=min_downloads,
+            as_of_date=as_of_date,
         )
 
-    def get_dataset_trend(self, dataset_id: str, source: str = "huggingface") -> Optional[dict]:
+    def get_dataset_trend(
+        self,
+        dataset_id: str,
+        source: str = "huggingface",
+        as_of_date: Optional[str] = None,
+    ) -> Optional[dict]:
         """Get trend data for a specific dataset.
 
         Args:
             dataset_id: The dataset identifier.
             source: Data source (default: huggingface).
+            as_of_date: Target snapshot date YYYY-MM-DD (defaults to today).
 
         Returns:
             Trend data or None if not found.
@@ -197,9 +215,9 @@ class TrendAnalyzer:
             return None
 
         db_id = ds["id"]
-        history = self.db.get_stats_history(db_id, days=30)
-        growth_7d = self.db.calculate_growth_rate(db_id, days=7)
-        growth_30d = self.db.calculate_growth_rate(db_id, days=30)
+        history = self.db.get_stats_history(db_id, days=30, as_of_date=as_of_date)
+        growth_7d = self.db.calculate_growth_rate(db_id, days=7, as_of_date=as_of_date)
+        growth_30d = self.db.calculate_growth_rate(db_id, days=30, as_of_date=as_of_date)
 
         return {
             "dataset": ds,
