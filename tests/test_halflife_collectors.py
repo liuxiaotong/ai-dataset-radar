@@ -52,20 +52,20 @@ def _build_synthetic_epoch_zip() -> bytes:
                 lines.append(f"{m},{s},{d},{org}")
             return "\n".join(lines)
 
-        # <2019 benchmark (must NOT be mixed into 2019-2022!) — short 50->85 of ~1.5 months
+        # <2019 benchmark (must NOT be mixed into 2019-2022!) — short 50->70 of ~0.6 months
         zf.writestr(
             "old_pre2019.csv",
             _csv(
                 [
                     ("Model-1", 0.40, "2021-10-01", "OpenAI"),
                     ("Model-2", 0.55, "2022-01-27", "Anthropic"),
-                    ("Model-3", 0.70, "2022-02-15", "DeepMind"),
+                    ("Model-3", 0.72, "2022-02-15", "DeepMind"),
                     ("Model-4", 0.86, "2022-03-15", "OpenAI"),
                     ("Model-5", 0.92, "2023-01-10", "Mistral"),
                 ]
             ),
         )
-        # 2019 benchmark: 50% on 2020-01-01 -> 85% on 2022-05-01 (~28.0 months)
+        # 2019 benchmark: 50% on 2020-01-01 -> 70% on 2021-01-01 (~12.0 months)
         zf.writestr(
             "wino_grande_external.csv",
             _csv(
@@ -78,20 +78,20 @@ def _build_synthetic_epoch_zip() -> bytes:
                 ]
             ),
         )
-        # 2021 benchmark: 50% on 2022-01-01 -> 85% on 2023-05-01 (~16.0 months)
+        # 2021 benchmark: 50% on 2022-01-01 -> 70% on 2022-09-01 (~8.0 months)
         zf.writestr(
             "classic_b.csv",
             _csv(
                 [
                     ("M1", 0.25, "2021-04-01", "OpenAI"),
                     ("M2", 0.51, "2022-01-01", "OpenAI"),
-                    ("M3", 0.68, "2022-09-01", "Anthropic"),
+                    ("M3", 0.71, "2022-09-01", "Anthropic"),
                     ("M4", 0.87, "2023-05-01", "DeepMind"),
                     ("M5", 0.94, "2024-01-01", "OpenAI"),
                 ]
             ),
         )
-        # 2023 benchmark: 50% on 2024-01-01 -> 85% on 2025-01-01 (~12.0 months)
+        # 2023 benchmark: 50% on 2024-01-01 -> 70% on 2024-07-01 (~6.0 months)
         zf.writestr(
             "gpqa_diamond.csv",
             _csv(
@@ -104,7 +104,7 @@ def _build_synthetic_epoch_zip() -> bytes:
                 ]
             ),
         )
-        # 2024 benchmark: 50% on 2024-10-01 -> 85% on 2025-06-01 (~8.0 months)
+        # 2024 benchmark: 50% on 2024-10-01 -> 70% on 2025-02-01 (~4.0 months)
         zf.writestr(
             "mid2024.csv",
             _csv(
@@ -117,7 +117,7 @@ def _build_synthetic_epoch_zip() -> bytes:
                 ]
             ),
         )
-        # 2025 benchmark: 50% on 2025-06-01 -> 85% on 2025-10-01 (~4.0 months)
+        # 2025 benchmark: 50% on 2025-06-01 -> 70% on 2025-08-01 (~2.0 months)
         zf.writestr(
             "arc_agi_2_external.csv",
             _csv(
@@ -130,7 +130,7 @@ def _build_synthetic_epoch_zip() -> bytes:
                 ]
             ),
         )
-        # 2026 benchmark: 50% on 2026-07-01 -> 85% on 2026-10-01 (~3.0 months)
+        # 2026 benchmark: 50% on 2026-07-01 -> 70% on 2026-08-15 (~1.5 months)
         zf.writestr(
             "frontiermath_tier_4_v2.csv",
             _csv(
@@ -170,13 +170,18 @@ def test_epoch_parser_strict_release_year_excludes_pre_2019_and_strips_companies
     assert parsed["pre_2019_excluded"][0]["release_year"] == 2018
 
     by_era = {c["era"]: c for c in parsed["cohorts"]}
+    assert parsed["saturation_threshold_pct"] == 70.0
     assert by_era["2019-2022"]["total_benchmarks"] == 2
-    assert by_era["2019-2022"]["n_50_to_85"] == 2
-    # Median of ~28.0m and ~16.0m is ~22.0m (NOT dragged down by 2018's 1.5m!)
-    assert 21.5 <= by_era["2019-2022"]["median_months_50_to_85"] <= 22.5
-    assert by_era["2025-2026"]["n_50_to_85"] == 2
-    assert 3.4 <= by_era["2025-2026"]["median_months_50_to_85"] <= 3.6
+    assert by_era["2019-2022"]["n_50_to_70"] == 2
+    # Median of ~12.0m and ~8.0m is ~10.0m (NOT dragged down by 2018's 0.6m!)
+    assert 9.5 <= by_era["2019-2022"]["median_months_50_to_70"] <= 10.5
+    assert by_era["2025-2026"]["n_50_to_70"] == 2
+    assert 1.6 <= by_era["2025-2026"]["median_months_50_to_70"] <= 1.9
     assert parsed["headline_metrics"]["compression_pct"] > 80.0
+    # Complete representative curve points preserved (including points above 70%)
+    rep_by_id = {c["id"]: c for c in parsed["representative_curves"]}
+    assert rep_by_id["wino_grande"]["points"][-1][1] == 90.0
+    assert rep_by_id["arc_agi_2"]["points"][-1][1] == 95.0
 
     # Company/organization names from CSV rows must NEVER leak into parsed output
     assert audit_payload_sanitization(parsed) == []
@@ -219,6 +224,8 @@ def test_swebench_parser_strips_agent_vendor_names_and_detects_stall() -> None:
     parsed = parse_swebench_leaderboards(raw, snapshot_date="2026-12-19")
     assert parsed["status"] == "ok"
     assert parsed["peak_sota"] == 79.2
+    assert parsed["cross_70_date"] == "2025-07-01"
+    assert parsed["months_50_to_70"] is not None
     assert parsed["last_submission_date"] == "2026-02-26"
     assert parsed["is_stalled"] is True
     assert parsed["stalled_days"] > 200

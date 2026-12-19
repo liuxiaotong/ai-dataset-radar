@@ -337,7 +337,7 @@ _HALFLIFE_SECTION_HEADER_RE = re.compile(
 )
 _DEMAND_SIDE_CONTEXT_RE = re.compile(
     r"(?:公开招聘板|招聘板|专家标注平台|海外公开专家|时薪|\$\d+[\s–-]+\$?\d+\s*/\s*hr|"
-    r"美元\s*/\s*小时|ATS|饱和中位时长|50%\s*(?:→|->)\s*85%|半衰期观测)",
+    r"美元\s*/\s*小时|ATS|饱和中位时长|50%\s*(?:→|->)\s*(?:70|80|85)%|半衰期观测)",
     re.IGNORECASE,
 )
 _OVERCLAIM_COMMERCIAL_WINDOW_RE = re.compile(

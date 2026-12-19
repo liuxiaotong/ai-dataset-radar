@@ -60,11 +60,15 @@ def test_eee_builds_model_release_dates_and_sanitized_curated_benchmarks() -> No
     ]
     evals_view_rows = [
         {"evaluation_id": "vals-ai%2Fcua-bench", "canonical_display_name": "CUA-Bench", "primary_category": "multimodal", "is_slice": False, "scored_models_count": 9, "top_score": 0.1917, "saturation": {"index": 0.12}},
-        {"evaluation_id": "artificial-analysis-llms%2Fhle", "canonical_display_name": "HLE", "primary_category": "knowledge", "is_slice": False, "scored_models_count": 534, "top_score": 0.7428, "saturation": {"index": 0.45}},
+        {"evaluation_id": "vals-ai%2Ffinance-agent", "canonical_display_name": "Finance Agent", "primary_category": "knowledge", "is_slice": False, "scored_models_count": 86, "top_score": 0.6947, "saturation": {"index": 0.45}},
+        {"evaluation_id": "artificial-analysis-llms%2Fhle", "canonical_display_name": "HLE", "primary_category": "knowledge", "is_slice": False, "scored_models_count": 534, "top_score": 0.7428, "saturation": {"index": 0.55}},
         {"evaluation_id": "artificial-analysis-llms%2Fgpqa", "canonical_display_name": "GPQA", "primary_category": "natural_sciences", "is_slice": False, "scored_models_count": 508, "top_score": 0.963, "saturation": {"index": 0.97}},
     ]
     eval_results_rows = [
-        # HLE: 59.1% before 2026-09-19 -> 74.28% in Nov (+15.18pp)
+        # Finance Agent (40%-70% climbing band): 55.0% before 2026-09-19 -> 69.47% in Nov (+14.47pp)
+        {"evaluation_id": "vals-ai%2Ffinance-agent", "model_key": "openai/gpt-5", "model_id": "openai/gpt-5", "score": 0.55, "score_canonical": 0.55, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-07-10", "collection_id": "vals"},
+        {"evaluation_id": "vals-ai%2Ffinance-agent", "model_key": "anthropic/claude-fable-5-2", "model_id": "anthropic/claude-fable-5-2", "score": 0.6947, "score_canonical": 0.6947, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-11-12", "collection_id": "vals"},
+        # HLE (>=70% near_saturated under unified 70% threshold): 59.1% -> 74.28% (+15.18pp)
         {"evaluation_id": "artificial-analysis-llms%2Fhle", "model_key": "openai/gpt-5", "model_id": "openai/gpt-5", "score": 0.591, "score_canonical": 0.591, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-07-10", "collection_id": "aa"},
         {"evaluation_id": "artificial-analysis-llms%2Fhle", "model_key": "anthropic/claude-fable-5-2", "model_id": "anthropic/claude-fable-5-2", "score": 0.7428, "score_canonical": 0.7428, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-11-12", "collection_id": "aa"},
         # Non-headline row with inflated score must be ignored
@@ -73,7 +77,7 @@ def test_eee_builds_model_release_dates_and_sanitized_curated_benchmarks() -> No
         {"evaluation_id": "artificial-analysis-llms%2Fhle", "model_key": "google/gemini-4-neon", "model_id": "google/gemini-4-neon", "score": 0.99, "score_canonical": 0.99, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-12-01", "collection_id": "benchlm_nc"},
         # CUA-Bench (<40% low saturation)
         {"evaluation_id": "vals-ai%2Fcua-bench", "model_key": "openai/gpt-5", "model_id": "openai/gpt-5", "score": 0.1917, "score_canonical": 0.1917, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-08-01", "collection_id": "vals"},
-        # GPQA (>=80% near_saturated)
+        # GPQA (>=70% near_saturated)
         {"evaluation_id": "artificial-analysis-llms%2Fgpqa", "model_key": "openai/gpt-5", "model_id": "openai/gpt-5", "score": 0.963, "score_canonical": 0.963, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-07-05", "collection_id": "aa"},
     ]
 
@@ -95,7 +99,9 @@ def test_eee_builds_model_release_dates_and_sanitized_curated_benchmarks() -> No
     by_id = {b["id"]: b for b in summary["benchmarks"]}
     assert by_id["eee_cua_bench"]["quadrant"] == "low_saturation"
     assert by_id["eee_cua_bench"]["peak_sota"] == pytest.approx(19.17, abs=0.05)
-    assert by_id["eee_hle"]["quadrant"] == "climbing"
+    assert by_id["eee_finance_agent"]["quadrant"] == "climbing"
+    assert by_id["eee_finance_agent"]["peak_sota"] == pytest.approx(69.47, abs=0.05)
+    assert by_id["eee_hle"]["quadrant"] == "near_saturated"
     assert by_id["eee_hle"]["peak_sota"] == pytest.approx(74.28, abs=0.05)
     assert by_id["eee_hle"]["slope_3m_pp"] == pytest.approx(15.18, abs=0.05)
     assert by_id["eee_gpqa_diamond"]["quadrant"] == "near_saturated"
@@ -154,26 +160,26 @@ def test_arc_prize_excludes_provider_adapter_and_verifies_compression() -> None:
     models = [
         {"id": "human_baseline", "providerId": "Human", "displayName": "Human", "modelReleaseDate": "2024-01-01"},
         {"id": "m_v1_50", "providerId": "OpenAI", "displayName": "OpenAI A", "modelReleaseDate": "2024-11-03"},
-        {"id": "m_v1_80", "providerId": "Anthropic", "displayName": "Anthropic B", "modelReleaseDate": "2025-11-24"},
-        {"id": "m_v1_85", "providerId": "OpenAI", "displayName": "OpenAI C", "modelReleaseDate": "2025-12-11"},
+        {"id": "m_v1_70", "providerId": "Anthropic", "displayName": "Anthropic B", "modelReleaseDate": "2024-12-20"},
+        {"id": "m_v1_peak", "providerId": "OpenAI", "displayName": "OpenAI C", "modelReleaseDate": "2026-06-09"},
         {"id": "m_v2_50", "providerId": "DeepMind", "displayName": "Gemini A", "modelReleaseDate": "2025-12-04"},
-        {"id": "m_v2_80", "providerId": "DeepMind", "displayName": "Gemini B", "modelReleaseDate": "2026-02-12"},
-        {"id": "m_v2_85", "providerId": "OpenAI", "displayName": "GPT D", "modelReleaseDate": "2026-04-22"},
+        {"id": "m_v2_70", "providerId": "DeepMind", "displayName": "Gemini B", "modelReleaseDate": "2026-02-03"},
+        {"id": "m_v2_peak", "providerId": "OpenAI", "displayName": "GPT D", "modelReleaseDate": "2026-11-17"},
         {"id": "m_v3_50", "providerId": "OpenAI", "displayName": "GPT E", "modelReleaseDate": "2026-09-02"},
-        {"id": "m_v3_80", "providerId": "Anthropic", "displayName": "Claude F", "modelReleaseDate": "2026-11-09"},
+        {"id": "m_v3_70", "providerId": "Anthropic", "displayName": "Claude F", "modelReleaseDate": "2026-11-09"},
         {"id": "m_v3_peak", "providerId": "OpenAI", "displayName": "GPT G", "modelReleaseDate": "2026-12-11"},
         {"id": "m_v3_provider-adapter-high", "providerId": "OpenAI", "displayName": "GPT - Provider Adapter", "modelReleaseDate": "2026-09-02"},
     ]
     evals = [
         {"datasetId": "v1_Semi_Private", "modelId": "human_baseline", "score": 0.99},
         {"datasetId": "v1_Semi_Private", "modelId": "m_v1_50", "score": 0.56},
-        {"datasetId": "v1_Semi_Private", "modelId": "m_v1_80", "score": 0.80},
-        {"datasetId": "v1_Semi_Private", "modelId": "m_v1_85", "score": 0.985},
+        {"datasetId": "v1_Semi_Private", "modelId": "m_v1_70", "score": 0.757},
+        {"datasetId": "v1_Semi_Private", "modelId": "m_v1_peak", "score": 0.985},
         {"datasetId": "v2_Semi_Private", "modelId": "m_v2_50", "score": 0.54},
-        {"datasetId": "v2_Semi_Private", "modelId": "m_v2_80", "score": 0.846},
-        {"datasetId": "v2_Semi_Private", "modelId": "m_v2_85", "score": 0.9583},
+        {"datasetId": "v2_Semi_Private", "modelId": "m_v2_70", "score": 0.729},
+        {"datasetId": "v2_Semi_Private", "modelId": "m_v2_peak", "score": 0.9583},
         {"datasetId": "v3_Semi_Private", "modelId": "m_v3_50", "score": 0.6275},
-        {"datasetId": "v3_Semi_Private", "modelId": "m_v3_80", "score": 0.812},
+        {"datasetId": "v3_Semi_Private", "modelId": "m_v3_70", "score": 0.8117},
         {"datasetId": "v3_Semi_Private", "modelId": "m_v3_peak", "score": 0.8296},
         # Provider adapter 100% on day 0 MUST be excluded!
         {"datasetId": "v3_Semi_Private", "modelId": "m_v3_provider-adapter-high", "score": 1.0},
@@ -185,18 +191,20 @@ def test_arc_prize_excludes_provider_adapter_and_verifies_compression() -> None:
     assert parsed["excluded_human_total"] == 1
 
     gens = {g["generation"]: g for g in parsed["generations"]}
-    assert gens["v1"]["days_50_to_80"] == 386
-    assert gens["v1"]["days_50_to_85"] == 403
-    assert gens["v2"]["days_50_to_80"] == 70
-    assert gens["v2"]["days_50_to_85"] == 139
-    assert gens["v3"]["days_50_to_80"] == 68
-    assert gens["v3"]["days_50_to_85"] is None
+    assert gens["v1"]["days_50_to_70"] == 47
+    assert gens["v1"]["months_50_to_70"] == pytest.approx(1.5, abs=0.1)
+    assert gens["v2"]["days_50_to_70"] == 61
+    assert gens["v2"]["months_50_to_70"] == pytest.approx(2.0, abs=0.1)
+    assert gens["v3"]["days_50_to_70"] == 68
+    assert gens["v3"]["months_50_to_70"] == pytest.approx(2.2, abs=0.1)
     assert gens["v3"]["peak_sota"] == pytest.approx(82.96, abs=0.01)
     assert gens["v3"]["slope_3m_pp"] == pytest.approx(20.21, abs=0.05)
 
     summ = parsed["generational_summary"]
-    assert summ["v1_to_v2_compression_pct"] == pytest.approx(81.9, abs=0.1)
-    assert summ["v1_to_v3_compression_pct"] == pytest.approx(82.4, abs=0.1)
+    assert summ["metric_window"] == "50_to_70"
+    assert summ["saturation_threshold_pct"] == 70.0
+    assert summ["v1_to_v2_compression_pct"] == pytest.approx(-29.8, abs=0.1)
+    assert summ["v1_to_v3_compression_pct"] == pytest.approx(-44.7, abs=0.1)
     assert audit_payload_sanitization(parsed) == []
 
 
@@ -354,11 +362,11 @@ def test_tau_bench_distinguishes_saturated_core_and_low_saturation_voice_banking
                 },
             ),
             (
-                "voice_2026-08-17",
+                "voice_2026-07-07",
                 {
                     "model_name": "Voice B",
-                    "submission_date": "2026-08-17",
-                    "results": {"airline": {"pass_1": 80.0}, "retail": {"pass_1": 81.0}, "telecom": {"pass_1": 82.0}},
+                    "submission_date": "2026-07-07",
+                    "results": {"airline": {"pass_1": 73.0}, "retail": {"pass_1": 75.0}, "telecom": {"pass_1": 76.4}},
                 },
             ),
             (
@@ -396,18 +404,20 @@ def test_tau_bench_distinguishes_saturated_core_and_low_saturation_voice_banking
     assert by_id["tau2_core_text"]["is_saturated"] is True
     assert by_id["tau2_core_text"]["peak_sota"] == pytest.approx(87.91, abs=0.05)
 
-    assert by_id["tau3_banking_knowledge"]["quadrant"] == "climbing"
+    # Under unified 70% threshold, 73.2% banking knowledge is near_saturated (>=70%)
+    assert by_id["tau3_banking_knowledge"]["quadrant"] == "near_saturated"
     assert by_id["tau3_banking_knowledge"]["peak_sota"] == pytest.approx(73.2, abs=0.05)
     assert by_id["tau3_banking_knowledge"]["slope_3m_pp"] == pytest.approx(18.05, abs=0.05)
 
     assert by_id["tau_voice_v1"]["is_saturated"] is True
-    assert by_id["tau_voice_v1"]["months_50_to_80"] == pytest.approx(3.9, abs=0.1)
+    assert by_id["tau_voice_v1"]["months_50_to_70"] == pytest.approx(2.5, abs=0.1)
 
     assert by_id["tau_voice_banking_knowledge"]["is_low_saturation_window"] is True
     assert by_id["tau_voice_banking_knowledge"]["quadrant"] == "low_saturation"
     assert by_id["tau_voice_banking_knowledge"]["peak_sota"] == pytest.approx(37.11, abs=0.05)
 
     assert by_id["tau_voice_v2_domain"]["peak_sota"] == pytest.approx(79.75, abs=0.05)
+    assert by_id["tau_voice_v2_domain"]["quadrant"] == "near_saturated"
     assert audit_payload_sanitization(parsed) == []
 
 
@@ -503,7 +513,7 @@ def test_unified_p1_snapshot_quadrants_never_mix_elo_and_stay_sanitized() -> Non
         models_rows=[{"model_key": "m1", "model_id": "m1", "display_name": "M1", "release_date": "2026-08-01"}],
         evals_view_rows=[
             {"evaluation_id": "vals-ai%2Fcua-bench", "canonical_display_name": "CUA-Bench", "primary_category": "multimodal", "is_slice": False, "scored_models_count": 9, "top_score": 0.1917},
-            {"evaluation_id": "artificial-analysis-llms%2Fhle", "canonical_display_name": "HLE", "primary_category": "knowledge", "is_slice": False, "scored_models_count": 500, "top_score": 0.7428},
+            {"evaluation_id": "vals-ai%2Ffinance-agent", "canonical_display_name": "Finance Agent", "primary_category": "knowledge", "is_slice": False, "scored_models_count": 86, "top_score": 0.6947},
             {"evaluation_id": "artificial-analysis-llms%2Fgpqa", "canonical_display_name": "GPQA", "primary_category": "natural_sciences", "is_slice": False, "scored_models_count": 500, "top_score": 0.963},
         ],
         eval_results_rows=[],
@@ -512,13 +522,13 @@ def test_unified_p1_snapshot_quadrants_never_mix_elo_and_stay_sanitized() -> Non
     arc = parse_arc_prize_data(
         [
             {"datasetId": "v1_Semi_Private", "modelId": "a", "score": 0.56},
-            {"datasetId": "v1_Semi_Private", "modelId": "b", "score": 0.80},
+            {"datasetId": "v1_Semi_Private", "modelId": "b", "score": 0.757},
             {"datasetId": "v3_Semi_Private", "modelId": "c", "score": 0.6275},
             {"datasetId": "v3_Semi_Private", "modelId": "d", "score": 0.8296},
         ],
         [
             {"id": "a", "providerId": "OpenAI", "modelReleaseDate": "2024-11-03"},
-            {"id": "b", "providerId": "Anthropic", "modelReleaseDate": "2025-11-24"},
+            {"id": "b", "providerId": "Anthropic", "modelReleaseDate": "2024-12-20"},
             {"id": "c", "providerId": "OpenAI", "modelReleaseDate": "2026-09-02"},
             {"id": "d", "providerId": "OpenAI", "modelReleaseDate": "2026-12-11"},
         ],
@@ -558,16 +568,22 @@ def test_unified_p1_snapshot_quadrants_never_mix_elo_and_stay_sanitized() -> Non
     assert snap["p1_benchmarks"]["active_sources_count"] == 4  # livebench degraded cleanly
 
     quads = snap["saturation_quadrants"]
+    assert quads["thresholds"] == {"low_max_pct": 40.0, "climbing_max_pct": 70.0}
     assert quads["excludes_elo_from_pct_quadrants"] is True
     for bucket in ("low_saturation", "climbing", "near_saturated"):
         for item in quads[bucket]:
             assert item["metric_unit"] == "pct"
             assert item["source_id"] != "lmarena"
+    assert all(item["peak_sota"] < 40.0 for item in quads["low_saturation"])
+    assert all(40.0 <= item["peak_sota"] < 70.0 for item in quads["climbing"])
+    assert all(item["peak_sota"] >= 70.0 for item in quads["near_saturated"])
     assert len(quads["arena_corroboration"]["tracks"]) == 2
     assert quads["arena_corroboration"]["mix_into_pct_saturation"] is False
 
     prompt_md = format_halflife_prompt_section(snap)
-    assert "6.6 P1 前沿基准代际暴缩与多赛道饱和象限" in prompt_md
+    assert "6.6 P1 前沿基准代际饱和对照与多赛道饱和象限" in prompt_md
+    assert "50%→70%" in prompt_md
+    assert "40%–70%" in prompt_md
     assert "ARC-AGI" in prompt_md
     assert "LMArena" in prompt_md
     assert audit_payload_sanitization(prompt_md) == []

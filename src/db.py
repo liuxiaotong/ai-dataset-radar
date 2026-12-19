@@ -1513,7 +1513,11 @@ class RadarDatabase:
                 (
                     snapshot_date,
                     str(summary.get("latest_eval_date") or ""),
-                    headline.get("latest_median_months_50_to_85"),
+                    (
+                        headline.get("latest_median_months_50_to_70")
+                        if headline.get("latest_median_months_50_to_70") is not None
+                        else headline.get("latest_median_months_50_to_85")
+                    ),
                     json.dumps(summary, ensure_ascii=False),
                 ),
             )

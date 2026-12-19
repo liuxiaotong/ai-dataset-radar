@@ -76,7 +76,7 @@ def parse_swebench_leaderboards(
     frontier_by_date: dict[str, float] = {}
     best = -1.0
     first_50: Optional[date] = None
-    first_75: Optional[date] = None
+    first_70: Optional[date] = None
     peak_date = pts[0][0]
     for d, s in pts:
         if s > best:
@@ -85,14 +85,14 @@ def parse_swebench_leaderboards(
             frontier_by_date[d.isoformat()] = round(best, 2)
             if first_50 is None and best >= 50.0:
                 first_50 = d
-            if first_75 is None and best >= 75.0:
-                first_75 = d
+            if first_70 is None and best >= 70.0:
+                first_70 = d
 
     last_sub_date = pts[-1][0]
     stalled_days = max(0, (as_of_d - last_sub_date).days)
-    months_50_to_75 = (
-        round((first_75 - first_50).days / 30.44, 1)
-        if (first_50 is not None and first_75 is not None)
+    months_50_to_70 = (
+        round((first_70 - first_50).days / 30.44, 1)
+        if (first_50 is not None and first_70 is not None)
         else None
     )
 
@@ -107,8 +107,8 @@ def parse_swebench_leaderboards(
         "peak_sota": round(best, 2),
         "peak_date": peak_date.isoformat(),
         "cross_50_date": first_50.isoformat() if first_50 else None,
-        "cross_75_date": first_75.isoformat() if first_75 else None,
-        "months_50_to_75": months_50_to_75,
+        "cross_70_date": first_70.isoformat() if first_70 else None,
+        "months_50_to_70": months_50_to_70,
         "stalled_days": stalled_days,
         "is_stalled": stalled_days >= 120,
         "frontier_points": [[k, v] for k, v in sorted(frontier_by_date.items())],

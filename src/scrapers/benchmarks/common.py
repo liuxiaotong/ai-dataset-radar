@@ -1,9 +1,9 @@
 """Shared utilities for P1 pure-static frontier benchmark collectors.
 
 Provides:
-  - Anonymized cumulative SOTA frontier & saturation timing metrics (50%->80%, 50%->85%,
+  - Anonymized cumulative SOTA frontier & saturation timing metrics (50%->70%,
     recent 3-month slope) with zero model or organization names in external outputs.
-  - Saturation quadrant classification (<40% low saturation, 40%-80% climbing, >=80% near/saturated).
+  - Saturation quadrant classification (<40% low saturation, 40%-70% climbing, >=70% near/saturated).
   - Canonical model release date lookup (joining Every Eval Ever's models.parquet dimension table).
   - Local ``*_last_ok.json`` cache read/write helpers for graceful single-source degradation.
 """
@@ -25,6 +25,8 @@ logger = get_logger("benchmarks.common")
 
 DEFAULT_BENCHMARK_UA = "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
 LARGE_DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=60, connect=10, sock_read=45)
+SATURATION_LOW_MAX_PCT = 40.0
+SATURATION_THRESHOLD_PCT = 70.0
 _ISO_DATE_RE = re.compile(r"(20\d{2}-\d{2}-\d{2})")
 _COMPACT_DATE_RE = re.compile(r"(20\d{2})(\d{2})(\d{2})")
 _SLUG_STRIP_RE = re.compile(r"[^a-z0-9]+")
@@ -71,9 +73,9 @@ def classify_saturation_quadrant(peak_sota: Optional[float]) -> str:
     if peak_sota is None:
         return "unknown"
     val = float(peak_sota)
-    if val < 40.0:
+    if val < SATURATION_LOW_MAX_PCT:
         return "low_saturation"
-    if val < 80.0:
+    if val < SATURATION_THRESHOLD_PCT:
         return "climbing"
     return "near_saturated"
 
@@ -177,12 +179,9 @@ def compute_frontier_trajectory(
             "peak_date": None,
             "cross_40_date": None,
             "cross_50_date": None,
-            "cross_80_date": None,
-            "cross_85_date": None,
-            "days_50_to_80": None,
-            "months_50_to_80": None,
-            "days_50_to_85": None,
-            "months_50_to_85": None,
+            "cross_70_date": None,
+            "days_50_to_70": None,
+            "months_50_to_70": None,
             "sota_3m_cutoff": (as_of_d - timedelta(days=window_days)).isoformat(),
             "sota_3m_ago": None,
             "slope_3m": None,
@@ -200,12 +199,9 @@ def compute_frontier_trajectory(
             "peak_date": None,
             "cross_40_date": None,
             "cross_50_date": None,
-            "cross_80_date": None,
-            "cross_85_date": None,
-            "days_50_to_80": None,
-            "months_50_to_80": None,
-            "days_50_to_85": None,
-            "months_50_to_85": None,
+            "cross_70_date": None,
+            "days_50_to_70": None,
+            "months_50_to_70": None,
             "sota_3m_cutoff": (as_of_d - timedelta(days=window_days)).isoformat(),
             "sota_3m_ago": None,
             "slope_3m": None,
@@ -238,13 +234,10 @@ def compute_frontier_trajectory(
 
     c40 = _first_cross(40.0)
     c50 = _first_cross(50.0)
-    c80 = _first_cross(80.0)
-    c85 = _first_cross(85.0)
+    c70 = _first_cross(SATURATION_THRESHOLD_PCT)
 
-    d_50_80 = (c80 - c50).days if (c50 is not None and c80 is not None) else None
-    m_50_80 = round(d_50_80 / 30.44, 1) if d_50_80 is not None else None
-    d_50_85 = (c85 - c50).days if (c50 is not None and c85 is not None) else None
-    m_50_85 = round(d_50_85 / 30.44, 1) if d_50_85 is not None else None
+    d_50_70 = (c70 - c50).days if (c50 is not None and c70 is not None) else None
+    m_50_70 = round(d_50_70 / 30.44, 1) if d_50_70 is not None else None
 
     # 3-month slope relative to snapshot_date (e.g. 2026-12-19 -> 2026-09-19)
     cutoff_d = as_of_d - timedelta(days=window_days)
@@ -267,12 +260,9 @@ def compute_frontier_trajectory(
         "peak_date": peak_d.isoformat(),
         "cross_40_date": c40.isoformat() if c40 else None,
         "cross_50_date": c50.isoformat() if c50 else None,
-        "cross_80_date": c80.isoformat() if c80 else None,
-        "cross_85_date": c85.isoformat() if c85 else None,
-        "days_50_to_80": d_50_80,
-        "months_50_to_80": m_50_80,
-        "days_50_to_85": d_50_85,
-        "months_50_to_85": m_50_85,
+        "cross_70_date": c70.isoformat() if c70 else None,
+        "days_50_to_70": d_50_70,
+        "months_50_to_70": m_50_70,
         "sota_3m_cutoff": cutoff_d.isoformat(),
         "sota_3m_ago": round(sota_at_cutoff, 2) if sota_at_cutoff is not None else None,
         "slope_3m": slope_3m,
