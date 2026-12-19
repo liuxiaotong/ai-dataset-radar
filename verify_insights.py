@@ -20,6 +20,7 @@ if str(SRC_DIR) not in sys.path:
 
 from insights_verifier import (  # noqa: E402
     find_duplicate_identifier_warnings,
+    find_series_abbreviation_warnings,
     format_feedback_prompt,
     load_recent_issues,
     verify_insights_text,
@@ -76,6 +77,11 @@ def main(argv: list[str] | None = None) -> int:
     insights_text = insights_path.read_text(encoding="utf-8")
     report = json.loads(report_json_path.read_text(encoding="utf-8"))
     violations = verify_insights_text(insights_text, report)
+    series_warnings = (
+        find_series_abbreviation_warnings(insights_text, report)
+        if isinstance(report, dict)
+        else []
+    )
 
     dup_warnings = []
     if args.website_dir:
@@ -105,6 +111,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif warn_path.exists():
             warn_path.unlink()
+
+    if series_warnings:
+        print(f"  ⚠ 发现 {len(series_warnings)} 项系列简称提示（不阻断发刊）：")
+        for w in series_warnings:
+            print(f"    - {w.format()}")
 
     if dup_warnings:
         print(f"  ⚠ 发现 {len(dup_warnings)} 项近 {args.recent_issues_limit} 期重复标识提醒（不阻断发刊）：")

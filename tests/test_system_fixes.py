@@ -828,3 +828,327 @@ def test_recent_issues_duplicate_warnings_are_non_blocking(tmp_path):
     pipeline_md = (ROOT / "pipeline-CLAUDE.md").read_text(encoding="utf-8")
     assert "重复条目只有在有新版本或新数据时才进重点" in pipeline_md
     assert "延续自哪一期" in pipeline_md
+    assert "优先写完整标识" in pipeline_md
+
+
+def _verifier_regression_report() -> dict:
+    return {
+        "period": {"start": "2026-12-12", "end": "2026-12-19", "days": 7},
+        "datasets": [
+            {
+                "id": "nvidia/PhysicalAI-Event-Videos",
+                "source": "huggingface",
+                "downloads": 500,
+                "created_at": "2026-08-28T00:00:00Z",
+                "last_modified": "2026-12-16T00:00:00Z",
+                "activity_type": "updated",
+                "older_than_30d": True,
+            },
+            {
+                "id": "nvidia/PhysicalAI-Event-Videos-eval",
+                "source": "huggingface",
+                "downloads": 312,
+                "created_at": "2026-12-16T00:00:00Z",
+                "last_modified": "2026-12-16T00:00:00Z",
+                "activity_type": "new",
+                "older_than_30d": False,
+            },
+            {
+                "id": "nvidia/PhysicalAI-Event-Videos_v2",
+                "source": "huggingface",
+                "downloads": 120,
+                "created_at": "2026-12-16T00:00:00Z",
+                "last_modified": "2026-12-16T00:00:00Z",
+                "activity_type": "new",
+                "older_than_30d": False,
+            },
+            {
+                "id": "nvidia/PhysicalAI-Event-Videos.eval",
+                "source": "huggingface",
+                "downloads": 120,
+                "created_at": "2026-12-16T00:00:00Z",
+                "last_modified": "2026-12-16T00:00:00Z",
+                "activity_type": "new",
+                "older_than_30d": False,
+            },
+            {
+                "id": "nvidia/PhysicalAI-Event-Videos2",
+                "source": "huggingface",
+                "downloads": 120,
+                "created_at": "2026-12-16T00:00:00Z",
+                "last_modified": "2026-12-16T00:00:00Z",
+                "activity_type": "new",
+                "older_than_30d": False,
+            },
+            {
+                "id": "x-nvidia/PhysicalAI-Event-Videos",
+                "source": "huggingface",
+                "downloads": 120,
+                "created_at": "2026-12-16T00:00:00Z",
+                "last_modified": "2026-12-16T00:00:00Z",
+                "activity_type": "new",
+                "older_than_30d": False,
+            },
+            {
+                "id": "tencent/AS1Bench",
+                "source": "huggingface",
+                "downloads": 180,
+                "created_at": "2026-12-15T00:00:00Z",
+                "last_modified": "2026-12-15T00:00:00Z",
+                "activity_type": "new",
+                "older_than_30d": False,
+            },
+            {
+                "id": "tencent/workbuddy-bench",
+                "source": "huggingface",
+                "downloads": 410,
+                "created_at": "2026-07-10T00:00:00Z",
+                "last_modified": "2026-12-18T00:00:00Z",
+                "activity_type": "updated",
+                "older_than_30d": True,
+            },
+            {
+                "id": "acme/anniversary-ds",
+                "source": "huggingface",
+                "downloads": 95,
+                "created_at": "2025-12-15T00:00:00Z",
+                "last_modified": "2026-12-17T00:00:00Z",
+                "activity_type": "updated",
+                "older_than_30d": True,
+            },
+            {"id": "acme/Bench_train", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+            {"id": "acme/Bench_eval", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+            {"id": "acme/Model.v1", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+            {"id": "acme/Model.v2", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+            {"id": "acme/Suite/part1", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+            {"id": "acme/Suite/part2", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+            {"id": "acme/Pack v1", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+            {"id": "acme/Pack v2", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+            {"id": "acme/AlphaA", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+            {"id": "acme/AlphaB", "source": "huggingface", "created_at": "2026-12-15T00:00:00Z"},
+        ],
+        "labs_activity": {
+            "labs": {
+                "chinese_labs": {
+                    "internlm": {
+                        "datasets": [],
+                        "models": [
+                            {"id": "internlm/Sage-Decision-1.5-0.8B", "created_at": "2026-12-15T00:00:00Z"},
+                            {"id": "internlm/Sage-Decision-1.5-2B", "created_at": "2026-12-15T00:00:00Z"},
+                            {"id": "internlm/Sage-Decision-1.5-4B", "created_at": "2026-12-15T00:00:00Z"},
+                            {"id": "internlm/Sage-Decision-1.5-9B", "created_at": "2026-12-15T00:00:00Z"},
+                            {"id": "internlm/Sage-Decision-1.5-27B", "created_at": "2026-12-15T00:00:00Z"},
+                            {"id": "internlm/Solo-Model-7B", "created_at": "2026-12-15T00:00:00Z"},
+                        ],
+                    }
+                }
+            }
+        },
+        "papers": [],
+    }
+
+
+def test_verifier_contains_identifier_enforces_full_boundaries():
+    ident = "nvidia/PhysicalAI-Event-Videos"
+    for positive in (
+        "nvidia/PhysicalAI-Event-Videos",
+        "`nvidia/PhysicalAI-Event-Videos`",
+        "[nvidia/PhysicalAI-Event-Videos](https://huggingface.co/datasets/nvidia/PhysicalAI-Event-Videos)",
+        "[视频集](https://huggingface.co/datasets/nvidia/PhysicalAI-Event-Videos)",
+        "配套的nvidia/PhysicalAI-Event-Videos，本期更新",
+        "（nvidia/PhysicalAI-Event-Videos）于 12 月 16 日发布",
+        "Updated nvidia/PhysicalAI-Event-Videos.",
+        "Updated nvidia/PhysicalAI-Event-Videos. Next sentence.",
+        "NVIDIA/physicalai-event-videos",
+    ):
+        assert insights_verifier._contains_identifier(positive, ident), positive
+
+    for negative in (
+        "`nvidia/PhysicalAI-Event-Videos-eval`",
+        "`nvidia/PhysicalAI-Event-Videos_v2`",
+        "`nvidia/PhysicalAI-Event-Videos.eval`",
+        "`nvidia/PhysicalAI-Event-Videos.2`",
+        "`nvidia/PhysicalAI-Event-Videos2`",
+        "`nvidia/PhysicalAI-Event-VideosX`",
+        "`x-nvidia/PhysicalAI-Event-Videos`",
+        "`x_nvidia/PhysicalAI-Event-Videos`",
+        "`x.nvidia/PhysicalAI-Event-Videos`",
+        "`anvidia/PhysicalAI-Event-Videos`",
+        "`1nvidia/PhysicalAI-Event-Videos`",
+        "[评测集](https://huggingface.co/datasets/nvidia/PhysicalAI-Event-Videos-eval)",
+    ):
+        assert not insights_verifier._contains_identifier(negative, ident), negative
+
+
+@pytest.mark.parametrize(
+    "ok_detail",
+    [
+        (
+            "`nvidia/PhysicalAI-Event-Videos-eval` 于 2026 年 12 月 16 日发布，"
+            "包含 329 段五秒视频，下载量为 312；配套的 `nvidia/PhysicalAI-Event-Videos` "
+            "创建于 2026 年 8 月 28 日，本期于 12 月 16 日更新。"
+        ),
+        "`nvidia/PhysicalAI-Event-Videos-eval` 于 2026-12-16 首次发布，累计下载 312 次。",
+        "`nvidia/PhysicalAI-Event-Videos_v2` 于 12 月 16 日发布。",
+        "`nvidia/PhysicalAI-Event-Videos.eval` 于 12 月 16 日发布。",
+        "`nvidia/PhysicalAI-Event-Videos2` 于 12 月 16 日发布。",
+        "`x-nvidia/PhysicalAI-Event-Videos` 于 12 月 16 日发布。",
+        (
+            "[PhysicalAI-Event-Videos-eval]"
+            "(https://huggingface.co/datasets/nvidia/PhysicalAI-Event-Videos-eval) "
+            "于 12 月 16 日发布，累计下载 312 次。"
+        ),
+    ],
+)
+def test_verifier_boundary_matching_does_not_false_positive_on_prefix_siblings(ok_detail: str):
+    report = _verifier_regression_report()
+    violations = insights_verifier.verify_insights_text(_wrap_draft(ok_detail), report)
+    assert violations == [], (ok_detail, violations)
+
+
+@pytest.mark.parametrize(
+    ("bad_detail", "expected_code"),
+    [
+        ("`nvidia/PhysicalAI-Event-Videos` 于 2026 年 12 月 16 日发布。", "UPDATED_AS_NEW_RELEASE"),
+        ("nvidia/PhysicalAI-Event-Videos 于 2026-12-16 发布。", "UPDATED_AS_NEW_RELEASE"),
+        (
+            "[`nvidia/PhysicalAI-Event-Videos`]"
+            "(https://huggingface.co/datasets/nvidia/PhysicalAI-Event-Videos) 于 12 月 16 日发布。",
+            "UPDATED_AS_NEW_RELEASE",
+        ),
+        (
+            "[PhysicalAI-Event-Videos]"
+            "(https://huggingface.co/datasets/nvidia/PhysicalAI-Event-Videos) 于 12 月 16 日发布。",
+            "UPDATED_AS_NEW_RELEASE",
+        ),
+        ("（nvidia/PhysicalAI-Event-Videos）于 12 月 16 日发布。", "UPDATED_AS_NEW_RELEASE"),
+        ("于 12 月 16 日发布 nvidia/PhysicalAI-Event-Videos.", "UPDATED_AS_NEW_RELEASE"),
+        ("`nvidia/PhysicalAI-Event-Videos` 本周新发布。", "UPDATED_AS_NEW_RELEASE"),
+        ("`nvidia/PhysicalAI-Event-Videos` 原创建于 2026-08-28，累计下载 500 次。", "OLDER_30D_CUMULATIVE_DOWNLOAD"),
+    ],
+)
+def test_verifier_boundary_matching_still_catches_real_old_item_violations(
+    bad_detail: str,
+    expected_code: str,
+):
+    report = _verifier_regression_report()
+    violations = insights_verifier.verify_insights_text(_wrap_draft(bad_detail), report)
+    codes = [v.code for v in violations]
+    assert expected_code in codes, (bad_detail, violations)
+
+
+@pytest.mark.parametrize(
+    "ok_detail",
+    [
+        (
+            "`tencent/AS1Bench` 于 12 月 15 日发布，`tencent/workbuddy-bench` 本期更新，"
+            "覆盖代码、Web、办公、安全和幻灯片任务。"
+        ),
+        "`tencent/AS1Bench` 于 2026-12-15 发布, `tencent/workbuddy-bench` 本期更新。",
+        "`tencent/AS1Bench` 于 12 月 15 日发布；`tencent/workbuddy-bench` 本期更新。",
+        "`tencent/AS1Bench` 于 12 月 15 日发布; `tencent/workbuddy-bench` 本期更新。",
+        "`tencent/AS1Bench` 于 12 月 15 日发布、`tencent/workbuddy-bench` 本期更新。",
+        "`tencent/workbuddy-bench` 本期更新，`tencent/AS1Bench` 于 12 月 15 日发布。",
+        "`tencent/AS1Bench` 本周新发布，`tencent/workbuddy-bench` 本期更新。",
+        "`tencent/AS1Bench` 于 12 月 15 日发布并更新 `tencent/workbuddy-bench`。",
+        "`tencent/AS1Bench` 包含 4,498 条查询并于 12 月 15 日发布，`tencent/workbuddy-bench` 本期更新。",
+        "`acme/anniversary-ds` 于 2025 年 12 月 15 日发布，本期于 12 月 17 日更新。",
+    ],
+)
+def test_verifier_release_date_attribution_prevents_cross_item_false_positives(ok_detail: str):
+    report = _verifier_regression_report()
+    violations = insights_verifier.verify_insights_text(_wrap_draft(ok_detail), report)
+    assert violations == [], (ok_detail, violations)
+
+
+@pytest.mark.parametrize(
+    "bad_detail",
+    [
+        "`tencent/workbuddy-bench` 于 12 月 15 日发布。",
+        "`tencent/workbuddy-bench` 于 2026-12-15 发布。",
+        "`tencent/AS1Bench` 本期更新，`tencent/workbuddy-bench` 于 12 月 15 日发布。",
+        "`tencent/AS1Bench` 于 12 月 15 日发布，`tencent/workbuddy-bench` 也于 12 月 15 日发布。",
+        "`tencent/AS1Bench` 本期更新，`tencent/workbuddy-bench` 本周新发布。",
+        "`tencent/workbuddy-bench` 覆盖代码和办公任务，于 12 月 15 日发布。",
+        "`tencent/AS1Bench` 和 `tencent/workbuddy-bench` 均于 12 月 15 日发布。",
+        "`tencent/AS1Bench`、`tencent/workbuddy-bench` 于 12 月 15 日发布。",
+        "12 月 15 日发布的 `tencent/workbuddy-bench` 覆盖代码任务。",
+    ],
+)
+def test_verifier_release_date_attribution_still_catches_real_false_releases(bad_detail: str):
+    report = _verifier_regression_report()
+    violations = insights_verifier.verify_insights_text(_wrap_draft(bad_detail), report)
+    assert any(
+        v.code == "UPDATED_AS_NEW_RELEASE" and "tencent/workbuddy-bench" in v.message
+        for v in violations
+    ), (bad_detail, violations)
+
+
+@pytest.mark.parametrize(
+    "series_ident",
+    [
+        "internlm/Sage-Decision-1.5",
+        "InternLM/sage-decision-1.5",
+        "acme/Bench",
+        "acme/Model",
+        "acme/Suite",
+        "acme/Pack",
+    ],
+)
+def test_verifier_allows_multi_variant_series_prefix_with_non_blocking_warning(series_ident: str):
+    report = _verifier_regression_report()
+    draft = _wrap_draft(f"本周推出 `{series_ident}` 系列条目。")
+    assert insights_verifier.verify_insights_text(draft, report) == []
+    warnings = insights_verifier.find_series_abbreviation_warnings(draft, report)
+    assert len(warnings) == 1
+    assert warnings[0].code == "SERIES_ABBREVIATION_IDENTIFIER"
+    assert warnings[0].excerpt == series_ident
+
+
+@pytest.mark.parametrize(
+    "invalid_ident",
+    [
+        "fakeorg/hallucinated-ds",
+        "internlm/Sage-Decision-2.0",
+        "internlm/Solo-Model",
+        "internlm/Sage-Dec",
+        "internlm/Sage-Decision-1.5-",
+        "acme/Alpha",
+    ],
+)
+def test_verifier_still_blocks_fabricated_single_variant_or_unseparated_identifiers(invalid_ident: str):
+    report = _verifier_regression_report()
+    draft = _wrap_draft(f"本周提及 `{invalid_ident}`。")
+    violations = insights_verifier.verify_insights_text(draft, report)
+    assert any(
+        v.code == "UNVERIFIED_IDENTIFIER" and v.excerpt == invalid_ident
+        for v in violations
+    ), (invalid_ident, violations)
+
+
+def test_verify_insights_cli_logs_series_warning_without_blocking_or_polluting_dup_warnings(
+    tmp_path, capsys
+):
+    report = _verifier_regression_report()
+    draft = _wrap_draft("InternLM 创建 `internlm/Sage-Decision-1.5` 系列模型。")
+    insights_file = tmp_path / "insights.md"
+    report_file = tmp_path / "report.json"
+    warnings_out = tmp_path / "dup_warnings.txt"
+    insights_file.write_text(draft, encoding="utf-8")
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    rc = verify_insights.main(
+        [
+            "--insights",
+            str(insights_file),
+            "--report-json",
+            str(report_file),
+            "--warnings-out",
+            str(warnings_out),
+        ]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "SERIES_ABBREVIATION_IDENTIFIER" in captured.out
+    assert "internlm/Sage-Decision-1.5" in captured.out
+    assert not warnings_out.exists()
