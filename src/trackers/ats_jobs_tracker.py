@@ -235,6 +235,7 @@ class ATSJobsTracker:
             "is_baseline_snapshot": True,
             "by_org_group": [],
             "by_domain": [],
+            "top_hiring_tracks": [],
         }
 
     def _save_cache(self, summary: dict[str, Any]) -> None:
@@ -359,6 +360,21 @@ class ATSJobsTracker:
             )
         by_domain.sort(key=lambda item: (-item["active_count"], item["domain_id"]))
 
+        total_matched = len(matched_rows)
+        specialized_domains = [d for d in by_domain if d["domain_id"] != "human_data_ops" and d["active_count"] > 0]
+        top_src = specialized_domains if len(specialized_domains) >= 2 else [d for d in by_domain if d["active_count"] > 0]
+        top_hiring_tracks = [
+            {
+                "domain_id": d["domain_id"],
+                "label_zh": d["label_zh"],
+                "label_en": d["label_en"],
+                "active_count": d["active_count"],
+                "share_pct": round(d["active_count"] / total_matched * 100.0, 1) if total_matched else 0.0,
+                "net_change": d["net_change"],
+            }
+            for d in top_src[:2]
+        ]
+
         status = "ok" if failed_count == 0 else "partial"
         summary = {
             "status": status,
@@ -372,13 +388,14 @@ class ATSJobsTracker:
             "boards_succeeded": len(succeeded_boards),
             "boards_failed": failed_count,
             "total_open_roles": total_open_roles,
-            "data_eval_roles_total": len(matched_rows),
+            "data_eval_roles_total": total_matched,
             "new_roles_this_week": new_roles,
             "closed_roles_this_week": closed_roles,
             "net_change_this_week": new_roles - closed_roles,
             "is_baseline_snapshot": is_baseline,
             "by_org_group": by_org_group,
             "by_domain": by_domain,
+            "top_hiring_tracks": top_hiring_tracks,
         }
         assert_payload_sanitized(summary, context="ATS anonymized summary")
         self._save_cache(summary)

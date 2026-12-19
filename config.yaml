@@ -1751,7 +1751,6 @@ benchmark_saturation:
     parquet_index_url: "https://datasets-server.huggingface.co/parquet?dataset=lmarena-ai/leaderboard-dataset"
     arenas:
       - "agent"
-      - "webdev"
     user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
 
 ats_jobs_tracker:

@@ -90,7 +90,8 @@ def test_eee_builds_model_release_dates_and_sanitized_curated_benchmarks() -> No
     )
 
     assert summary["status"] == "ok"
-    assert summary["license"] == "MIT"
+    assert summary["license"] == "CC BY 4.0"
+    assert summary["source_attribution"] == "Every Eval Ever (CC BY 4.0)"
     assert summary["model_release_dates_meta"]["dated_models_count"] == 3
     assert summary["model_release_dates_meta"]["total_models_count"] == 4
     assert lookup_model_release_date("gemini-4-neon", release_map) == "2026-11-18"
@@ -99,7 +100,7 @@ def test_eee_builds_model_release_dates_and_sanitized_curated_benchmarks() -> No
     by_id = {b["id"]: b for b in summary["benchmarks"]}
     assert by_id["eee_cua_bench"]["quadrant"] == "low_saturation"
     assert by_id["eee_cua_bench"]["peak_sota"] == pytest.approx(19.17, abs=0.05)
-    assert by_id["eee_finance_agent"]["quadrant"] == "climbing"
+    assert by_id["eee_finance_agent"]["quadrant"] == "warning"
     assert by_id["eee_finance_agent"]["peak_sota"] == pytest.approx(69.47, abs=0.05)
     assert by_id["eee_hle"]["quadrant"] == "near_saturated"
     assert by_id["eee_hle"]["peak_sota"] == pytest.approx(74.28, abs=0.05)
@@ -521,8 +522,8 @@ def test_unified_p1_snapshot_quadrants_never_mix_elo_and_stay_sanitized() -> Non
     )
     arc = parse_arc_prize_data(
         [
-            {"datasetId": "v1_Semi_Private", "modelId": "a", "score": 0.56},
-            {"datasetId": "v1_Semi_Private", "modelId": "b", "score": 0.757},
+            {"datasetId": "v1_Semi_Private", "modelId": "a", "score": 0.56, "costPerTask": 0.4},
+            {"datasetId": "v1_Semi_Private", "modelId": "b", "score": 0.757, "costPerTask": 12.5},
             {"datasetId": "v3_Semi_Private", "modelId": "c", "score": 0.6275},
             {"datasetId": "v3_Semi_Private", "modelId": "d", "score": 0.8296},
         ],
@@ -534,6 +535,9 @@ def test_unified_p1_snapshot_quadrants_never_mix_elo_and_stay_sanitized() -> Non
         ],
         snapshot_date="2026-12-19",
     )
+    assert arc["generations"][0]["cost_summary"]["ge70_max_usd"] == pytest.approx(12.5, abs=0.01)
+    assert arc["generations"][2]["cost_summary"] is None
+
     lma = parse_lmarena_tables(
         {
             "agent": [{"model_name": "X", "organization": "openai", "category": "overall", "score": 0.3452, "leaderboard_publish_date": "2026-12-18"}],
@@ -544,7 +548,18 @@ def test_unified_p1_snapshot_quadrants_never_mix_elo_and_stay_sanitized() -> Non
     tau = parse_tau_submissions(
         {
             "submissions": [
-                ("s1", {"submission_date": "2026-03-02", "results": {"airline": {"pass_1": 85.0}, "retail": {"pass_1": 88.0}, "telecom": {"pass_1": 91.0}, "banking_knowledge": {"pass_1": 55.0}}}),
+                (
+                    "s1",
+                    {
+                        "submission_date": "2026-03-02",
+                        "results": {
+                            "airline": {"pass_1": 84.0, "pass_3": 73.5, "pass_4": 70.0},
+                            "retail": {"pass_1": 84.43, "pass_3": 66.45, "pass_4": 59.65},
+                            "telecom": {"pass_1": 92.32, "pass_3": 81.36, "pass_4": 78.07},
+                            "banking_knowledge": {"pass_1": 55.15, "pass_3": 39.69, "pass_4": 35.05},
+                        },
+                    },
+                ),
                 ("s2", {"submission_date": "2026-10-20", "results": {"banking_knowledge": {"pass_1": 73.2}}}),
             ],
             "voice_submissions": [
@@ -553,39 +568,66 @@ def test_unified_p1_snapshot_quadrants_never_mix_elo_and_stay_sanitized() -> Non
         },
         snapshot_date="2026-12-19",
     )
+    assert tau["consistency_decay"]["tau2_retail"]["best_pass_1"] == pytest.approx(84.43, abs=0.01)
+    assert tau["consistency_decay"]["tau2_retail"]["best_pass_4"] == pytest.approx(59.65, abs=0.01)
+    assert tau["consistency_decay"]["voice_pass_k_available"] is False
+
+    livebench_mock = {
+        "status": "ok",
+        "latest_release_id": "20261216",
+        "latest_eval_date": "2026-12-16",
+        "overall_weighted_sota": 85.69,
+        "cross_release_delta_pp": -1.78,
+        "quadrant": "near_saturated",
+        "suites": [{"suite_key": "long_agentic", "peak_sota": 82.9, "delta_vs_prev_release_pp": 0.0}],
+    }
 
     snap = build_halflife_snapshot(
         eee_data=eee_summary,
         arc_prize_data=arc,
         tau_bench_data=tau,
         lmarena_data=lma,
-        livebench_data={"status": "unavailable", "suites": []},  # test single-source degradation
+        livebench_data=livebench_mock,
         snapshot_date="2026-12-19",
     )
 
     assert_payload_sanitized(snap)
     assert snap["p1_benchmarks"]["configured_sources_count"] == 5
-    assert snap["p1_benchmarks"]["active_sources_count"] == 4  # livebench degraded cleanly
+    assert snap["p1_benchmarks"]["active_sources_count"] == 5
+    assert snap["p1_benchmarks"]["sources"]["every_eval_ever"]["license"] == "CC BY 4.0"
 
     quads = snap["saturation_quadrants"]
-    assert quads["thresholds"] == {"low_max_pct": 40.0, "climbing_max_pct": 70.0}
+    assert quads["thresholds"] == {
+        "low_max_pct": 40.0,
+        "climbing_max_pct": 60.0,
+        "warning_max_pct": 70.0,
+        "saturation_threshold_pct": 70.0,
+    }
     assert quads["excludes_elo_from_pct_quadrants"] is True
-    for bucket in ("low_saturation", "climbing", "near_saturated"):
+    assert quads["excludes_elo_from_primary_view"] is True
+    for bucket in ("low_saturation", "climbing", "warning", "near_saturated"):
         for item in quads[bucket]:
             assert item["metric_unit"] == "pct"
             assert item["source_id"] != "lmarena"
     assert all(item["peak_sota"] < 40.0 for item in quads["low_saturation"])
-    assert all(40.0 <= item["peak_sota"] < 70.0 for item in quads["climbing"])
+    assert all(40.0 <= item["peak_sota"] < 60.0 for item in quads["climbing"])
+    assert all(60.0 <= item["peak_sota"] < 70.0 for item in quads["warning"])
     assert all(item["peak_sota"] >= 70.0 for item in quads["near_saturated"])
-    assert len(quads["arena_corroboration"]["tracks"]) == 2
+    # LiveBench 2.0 moved to rolling_live and NOT inside near_saturated static retreat pool
+    assert len(quads["rolling_live"]) == 2
+    assert all(x["source_id"] != "livebench_v2" for x in quads["near_saturated"])
+    # WebDev Elo removed from primary arena_corroboration (Agent percentage slope ref only)
+    assert len(quads["arena_corroboration"]["tracks"]) == 1
+    assert quads["arena_corroboration"]["tracks"][0]["arena"] == "agent"
     assert quads["arena_corroboration"]["mix_into_pct_saturation"] is False
 
     prompt_md = format_halflife_prompt_section(snap)
-    assert "6.6 P1 前沿基准代际饱和对照与多赛道饱和象限" in prompt_md
-    assert "50%→70%" in prompt_md
-    assert "40%–70%" in prompt_md
-    assert "ARC-AGI" in prompt_md
-    assert "LMArena" in prompt_md
+    assert "6.6 前沿基准进退分区" in prompt_md
+    assert "60%–70%" in prompt_md
+    assert "pass^4" in prompt_md
+    assert "滚动活基准" in prompt_md
+    assert "LMArena Agent" in prompt_md
+    assert "1,942" not in prompt_md
     assert audit_payload_sanitization(prompt_md) == []
 
 

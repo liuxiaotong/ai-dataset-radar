@@ -321,9 +321,20 @@ class ExpertMarketplaceTracker:
             "is_baseline_snapshot": True,
             "hourly_rate_usd": {
                 "min": None,
+                "p25": None,
                 "median": None,
+                "p75": None,
                 "max": None,
                 "sampled_count": 0,
+            },
+            "high_barrier_premium": {
+                "band_low_usd": None,
+                "band_high_usd": None,
+                "general_baseline_usd": None,
+                "premium_multiple_low": None,
+                "premium_multiple_high": None,
+                "top_premium_domains": [],
+                "top_volume_domains": [],
             },
             "by_domain": [],
             "lifespan_weeks": {
@@ -401,6 +412,68 @@ class ExpertMarketplaceTracker:
         lifespan_median = diff_info.get("lifespan_median_weeks")
         closed_sample_count = int(diff_info.get("closed_sample_count", 0))
 
+        def _percentile(sorted_vals: list[float], q: float) -> Optional[int]:
+            if not sorted_vals:
+                return None
+            if len(sorted_vals) == 1:
+                return int(round(sorted_vals[0]))
+            pos = q * (len(sorted_vals) - 1)
+            lo = int(pos)
+            hi = min(len(sorted_vals) - 1, lo + 1)
+            frac = pos - lo
+            return int(round(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac))
+
+        sorted_mids = sorted(all_mids)
+        p25_usd = _percentile(sorted_mids, 0.25)
+        med_usd = int(round(statistics.median(sorted_mids))) if sorted_mids else None
+        p75_usd = _percentile(sorted_mids, 0.75)
+        min_usd = int(round(min(all_mins))) if all_mins else None
+        max_usd = int(round(max(all_maxs))) if all_maxs else None
+
+        # High-barrier specialist premium band: nonparametric upper quartile (P75–Max)
+        # compared against overall marketplace median (immune to single low-rate outliers).
+        high_barrier_ids = {
+            "finance_consulting",
+            "agent_eval_env",
+            "medical_science",
+            "legal_compliance",
+            "coding_swe_ml",
+        }
+        hb_domains_rated = [
+            d for d in by_domain
+            if d["domain_id"] in high_barrier_ids and d.get("rate_median_usd") is not None
+        ]
+        hb_domains_rated.sort(key=lambda d: (-float(d["rate_median_usd"]), -d["active_count"]))
+        all_rated_domains = [d for d in by_domain if d.get("rate_median_usd") is not None]
+        all_rated_domains.sort(key=lambda d: (-float(d["rate_median_usd"]), -d["active_count"]))
+        top_prem_src = hb_domains_rated if hb_domains_rated else all_rated_domains
+
+        band_low = p75_usd if p75_usd is not None else med_usd
+        band_high = max_usd
+        baseline_usd = med_usd if (med_usd and med_usd > 0) else min_usd
+        mult_low = (
+            round(band_low / baseline_usd, 1)
+            if (band_low and baseline_usd and baseline_usd > 0)
+            else None
+        )
+        mult_high = (
+            round(band_high / baseline_usd, 1)
+            if (band_high and baseline_usd and baseline_usd > 0)
+            else None
+        )
+        top_vol_domains = [
+            {
+                "domain_id": d["domain_id"],
+                "label_zh": d["label_zh"],
+                "label_en": d["label_en"],
+                "active_count": d["active_count"],
+                "share_pct": d["share_pct"],
+                "rate_median_usd": d.get("rate_median_usd"),
+            }
+            for d in by_domain
+            if d["domain_id"] != "other_specialist"
+        ][:2]
+
         summary = {
             "status": "ok",
             "is_stale_fallback": False,
@@ -417,10 +490,31 @@ class ExpertMarketplaceTracker:
             "net_change_this_week": new_count - closed_count,
             "is_baseline_snapshot": bool(diff_info.get("is_baseline", True)),
             "hourly_rate_usd": {
-                "min": int(round(min(all_mins))) if all_mins else None,
-                "median": int(round(statistics.median(all_mids))) if all_mids else None,
-                "max": int(round(max(all_maxs))) if all_maxs else None,
+                "min": min_usd,
+                "p25": p25_usd,
+                "median": med_usd,
+                "p75": p75_usd,
+                "max": max_usd,
                 "sampled_count": len(all_mids),
+            },
+            "high_barrier_premium": {
+                "band_low_usd": band_low,
+                "band_high_usd": band_high,
+                "general_baseline_usd": baseline_usd,
+                "premium_multiple_low": mult_low,
+                "premium_multiple_high": mult_high,
+                "top_premium_domains": [
+                    {
+                        "domain_id": d["domain_id"],
+                        "label_zh": d["label_zh"],
+                        "label_en": d["label_en"],
+                        "rate_median_usd": d["rate_median_usd"],
+                        "active_count": d["active_count"],
+                        "share_pct": d["share_pct"],
+                    }
+                    for d in top_prem_src[:2]
+                ],
+                "top_volume_domains": top_vol_domains,
             },
             "by_domain": by_domain,
             "lifespan_weeks": {

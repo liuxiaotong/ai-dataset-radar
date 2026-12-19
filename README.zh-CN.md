@@ -157,7 +157,7 @@ AI 训练数据的情报来源高度分散——实验室在 HuggingFace 发模�
 | **博客** | 71 源 | 实验室 + 研究者 + 独立博客 + 数据供应商 |
 | **GitHub** | 51 orgs | AI 实验室 + 中国开源 + 机器人 + 数据供应商 |
 | **论文** | 2 源 | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **评测基准曲线** | 7 大公开源 | Epoch AI（76 条曲线）+ SWE-bench + Every Eval Ever (MIT) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
+| **评测基准曲线** | 7 大公开源 | Epoch AI（76 条曲线）+ SWE-bench + Every Eval Ever (CC BY 4.0) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
 | **公开需求侧** | 20+ 源 | 20 家公开招聘板 + 海外公开专家标注平台（严格脱敏聚合） |
 
 全异步架构，单次扫描可同时执行 500+ 并发请求，采集延迟由最慢源决定而非源数之和。Playwright 用于需要动态渲染的博客源。
@@ -388,7 +388,7 @@ python agent/api.py
 | **博客** | 71 源 | 实验室 + 研究者 + 独立博客 + 数据供应商 |
 | **GitHub** | 51 orgs | AI 实验室 + 中国开源 + 机器人 + 数据供应商 |
 | **论文** | 2 源 | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **评测基准曲线** | 7 大公开源 | Epoch AI（76 条曲线）+ SWE-bench + Every Eval Ever (MIT) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
+| **评测基准曲线** | 7 大公开源 | Epoch AI（76 条曲线）+ SWE-bench + Every Eval Ever (CC BY 4.0) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
 | **公开需求侧** | 20+ 源 | 20 家公开招聘板 + 海外公开专家标注平台（严格脱敏聚合） |
 
 > 供应商分类、X 账户明细、数据集分类体系见 [数据源文档](docs/data-sources.md)。输出 JSON Schema 见 [输出规范](docs/schema.md)。
