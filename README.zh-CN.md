@@ -26,7 +26,7 @@
 [![Data Sources](https://img.shields.io/badge/Data_Sources-6-orange.svg)](#数据源)
 [![Skills](https://img.shields.io/badge/Skills-7-red.svg)](#claude-code-技能)
 [![REST Endpoints](https://img.shields.io/badge/REST_Endpoints-19-blue.svg)](#rest-api-与仪表盘)
-[![Monitored Targets](https://img.shields.io/badge/Monitored_Targets-314+-teal.svg)](#1-多源异步采集引擎)
+[![Monitored Targets](https://img.shields.io/badge/Monitored_Targets-319+-teal.svg)](#1-多源异步采集引擎)
 
 [摘要](#摘要) · [问题陈述](#问题陈述) · [形式化框架](#形式化框架) · [系统架构](#系统架构) · [核心创新](#核心创新) · [快速开始](#快速开始) · [CLI 参考](#cli-参考) · [REST API 与仪表盘](#rest-api-与仪表盘) · [MCP 服务器](#mcp-服务器) · [Claude Code 技能](#claude-code-技能) · [数据源](#数据源) · [生态系统](#生态系统) · [参考文献](#参考文献)
 
@@ -36,11 +36,11 @@
 
 ## 摘要
 
-AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**和**被动式监控**三重瓶颈。AI Dataset Radar 提出一种多源异步竞争情报引擎：通过 **aiohttp 全链路并发采集**覆盖 6 大活跃数据源共 314+ 监控目标（95 个 HF 组织 / 51 个 GitHub 组织 / 71 个博客 / 76 条评测基准曲线 / 20 家公开招聘板与海外专家平台 / 论文 arXiv + HF Papers），通过**组织级水位线增量扫描**将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$，通过 **7 条基于规则的异常检测**跨 4 类别实现从被动查看到主动告警的闭环。
+AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**和**被动式监控**三重瓶颈。AI Dataset Radar 提出一种多源异步竞争情报引擎：通过 **aiohttp 全链路并发采集**覆盖 6 大活跃数据源共 319+ 监控目标（95 个 HF 组织 / 51 个 GitHub 组织 / 71 个博客 / 7 大公开评测源：76 条基准曲线 + 5 个前沿静态源 / 20 家公开招聘板与海外专家平台 / 论文 arXiv + HF Papers），通过**组织级水位线增量扫描**将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$，通过 **7 条基于规则的异常检测**跨 4 类别实现从被动查看到主动告警的闭环。
 
 系统构建「**采集 -> 分析 -> 交叉关联 -> 异常检测 -> 告警分发**」的自动化情报管线，提供竞品矩阵、数据集谱系、组织关系图谱三维交叉分析能力，并以 Agent 原生方式暴露 MCP 19 工具 + REST 19 端点 + Skills 7 命令的完整接口层。
 
-> **AI Dataset Radar** 实现了一个多源异步竞争情报引擎，覆盖 95 个 HuggingFace 组织、51 个 GitHub 组织、71 个博客、76 条评测基准曲线、20 家公开招聘板与海外专家平台，以及 arXiv + HF Papers 论文源。系统特色包括组织级水位线增量扫描（将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$）、4 类别 7 条规则的异常检测告警，以及三维交叉分析（竞品矩阵、数据集谱系、组织关系图谱）。对外暴露 19 个 MCP 工具、19 个 REST 端点和 7 个 Claude Code Skills，实现 Agent 原生集成。
+> **AI Dataset Radar** 实现了一个多源异步竞争情报引擎，覆盖 95 个 HuggingFace 组织、51 个 GitHub 组织、71 个博客、7 大公开评测源（76 条基准曲线 + 5 个前沿静态源）、20 家公开招聘板与海外专家平台，以及 arXiv + HF Papers 论文源。系统特色包括组织级水位线增量扫描（将 API 调用量从 $O(N)$ 降至 $O(\Delta N)$）、4 类别 7 条规则的异常检测告警，以及三维交叉分析（竞品矩阵、数据集谱系、组织关系图谱）。对外暴露 19 个 MCP 工具、19 个 REST 端点和 7 个 Claude Code Skills，实现 Agent 原生集成。
 
 ---
 
@@ -50,7 +50,7 @@ AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**
 
 | 根本性问题 | 形式化定义 | 传统方法的局限 | Radar 的方法 |
 |:---|:---|:---|:---|
-| **信息不对称** | 竞争对手的数据发布分散于 HF / GitHub / 博客 / 论文 / 评测曲线 / 公开招聘板，无单一视图 | RSS 订阅覆盖率 < 30%，手动浏览效率 $O(n)$ | 6 大活跃源 314+ 目标统一采集，aiohttp 全链路并发 |
+| **信息不对称** | 竞争对手的数据发布分散于 HF / GitHub / 博客 / 论文 / 评测曲线 / 公开招聘板，无单一视图 | RSS 订阅覆盖率 < 30%，手动浏览效率 $O(n)$ | 6 大活跃源 319+ 目标统一采集，aiohttp 全链路并发 |
 | **源碎片化** | 同一组织在不同平台发布不同粒度的信息，缺乏交叉关联 | 各平台独立监控，组织-数据集-论文关系断裂 | 竞品矩阵 + 数据集谱系 + 组织关系图谱三维交叉分析 |
 | **被动式监控** | 依赖人工定期检查，异常变化（数据源零产出、数量骤降、组织静默、爆发增长与新增/移除变化）无法及时感知 | 日报/周报模式，延迟 1-7 天 | 7 条基于规则的异常检测 × 4 类别，Email + Webhook 自动推送 |
 | **增量效率** | 全量扫描 API 配额消耗与总数据量成正比，无法提升至小时级频率 | 每次全量拉取，调用量 $\propto N$ | 组织级水位线增量扫描，调用量 $\propto \Delta N$ |
@@ -67,7 +67,7 @@ AI 训练数据的竞争情报长期面临**信息不对称**、**源碎片化**
 
 $$I(t) = \bigcup_{s \in S} f_s(t, \Delta t)$$
 
-其中 $f_s: \mathbb{T} \times \mathbb{T} \to 2^{\mathcal{D}}$ 为源特定的采集函数，$\mathcal{D}$ 为结构化数据集元数据的全集。当前 $|S| = 6$，覆盖 $\sum_{s} |targets_s| = 314+$ 个活跃监控目标。
+其中 $f_s: \mathbb{T} \times \mathbb{T} \to 2^{\mathcal{D}}$ 为源特定的采集函数，$\mathcal{D}$ 为结构化数据集元数据的全集。当前 $|S| = 6$，覆盖 $\sum_{s} |targets_s| = 319+$ 个活跃监控目标。
 
 ### 水位线驱动增量扫描
 
@@ -99,10 +99,10 @@ $$W_{s,o}(t) = \max\left\{W_{s,o}(t-1),\ \max_{d \in D_{s,o}} \text{timestamp}(d
 
 ```mermaid
 flowchart TD
-    subgraph S[" 6 大活跃数据源 · 314+ 监控目标"]
+    subgraph S[" 6 大活跃数据源 · 319+ 监控目标"]
         direction LR
         S1["HuggingFace<br/>95 orgs"] ~~~ S2["GitHub<br/>51 orgs"] ~~~ S3["博客<br/>71 sources"]
-        S4["论文<br/>arXiv + HF"] ~~~ S5["评测基准曲线<br/>76 benchmarks"] ~~~ S6["公开需求侧<br/>20 招聘板+专家平台"]
+        S4["论文<br/>arXiv + HF"] ~~~ S5["评测基准曲线<br/>7 大公开源"] ~~~ S6["公开需求侧<br/>20 招聘板+专家平台"]
     end
 
     S --> T["采集器<br/>aiohttp 异步 · 组织级水位线"]
@@ -149,7 +149,7 @@ flowchart TD
 
 ### 1. 多源异步采集引擎
 
-AI 训练数据的情报来源高度分散——实验室在 HuggingFace 发模型、在 GitHub 发代码、在博客写解读、在公开榜单推进评测曲线，并在公开招聘板与专家平台折射先行需求。Radar 通过 aiohttp 全链路并发覆盖 6 大活跃数据源 314+ 监控目标：
+AI 训练数据的情报来源高度分散——实验室在 HuggingFace 发模型、在 GitHub 发代码、在博客写解读、在公开榜单推进评测曲线，并在公开招聘板与专家平台折射先行需求。Radar 通过 aiohttp 全链路并发覆盖 6 大活跃数据源 319+ 监控目标：
 
 | 来源 | 数量 | 覆盖范围 |
 |:---|---:|:---|
@@ -157,7 +157,7 @@ AI 训练数据的情报来源高度分散——实验室在 HuggingFace 发模�
 | **博客** | 71 源 | 实验室 + 研究者 + 独立博客 + 数据供应商 |
 | **GitHub** | 51 orgs | AI 实验室 + 中国开源 + 机器人 + 数据供应商 |
 | **论文** | 2 源 | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **评测基准曲线** | 76 条 | Epoch AI 评测饱和度曲线 + SWE-bench 榜单跟踪 |
+| **评测基准曲线** | 7 大公开源 | Epoch AI（76 条曲线）+ SWE-bench + Every Eval Ever (MIT) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
 | **公开需求侧** | 20+ 源 | 20 家公开招聘板 + 海外公开专家标注平台（严格脱敏聚合） |
 
 全异步架构，单次扫描可同时执行 500+ 并发请求，采集延迟由最慢源决定而非源数之和。Playwright 用于需要动态渲染的博客源。
@@ -388,7 +388,7 @@ python agent/api.py
 | **博客** | 71 源 | 实验室 + 研究者 + 独立博客 + 数据供应商 |
 | **GitHub** | 51 orgs | AI 实验室 + 中国开源 + 机器人 + 数据供应商 |
 | **论文** | 2 源 | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **评测基准曲线** | 76 条 | Epoch AI 评测饱和度曲线 + SWE-bench 榜单跟踪 |
+| **评测基准曲线** | 7 大公开源 | Epoch AI（76 条曲线）+ SWE-bench + Every Eval Ever (MIT) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
 | **公开需求侧** | 20+ 源 | 20 家公开招聘板 + 海外公开专家标注平台（严格脱敏聚合） |
 
 > 供应商分类、X 账户明细、数据集分类体系见 [数据源文档](docs/data-sources.md)。输出 JSON Schema 见 [输出规范](docs/schema.md)。

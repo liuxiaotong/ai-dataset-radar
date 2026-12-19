@@ -47,6 +47,13 @@ from analyzers.dataset_lineage import DatasetLineageTracker
 from analyzers.org_graph import OrgRelationshipGraph
 from intel_report import IntelReportGenerator
 from scrapers.arxiv import ArxivScraper
+from scrapers.benchmarks import (
+    ARCPrizeScraper,
+    EveryEvalEverScraper,
+    LiveBenchScraper,
+    LMArenaScraper,
+    TauBenchScraper,
+)
 from scrapers.epoch_benchmarks import EpochBenchmarksScraper
 from scrapers.hf_papers import HFPapersScraper
 from scrapers.huggingface import HuggingFaceScraper
@@ -1932,16 +1939,42 @@ async def async_main(args):
         window, is_backfill = _resolve_scan_window(args)
         date_str = window.end.isoformat() if window is not None else datetime.now().strftime("%Y-%m-%d")
 
-        # P0 Half-Life Observatory collectors (zero API keys; graceful fallback on failure)
+        # P0 + P1 Half-Life Observatory collectors (zero API keys; graceful fallback on failure)
         bench_cfg = config.get("benchmark_saturation", {}) or {}
+        bench_enabled = not getattr(args, "no_benchmarks", False) and bool(bench_cfg.get("enabled", True))
         epoch_scraper = (
             EpochBenchmarksScraper(config, http_client=http_client)
-            if not getattr(args, "no_benchmarks", False) and bench_cfg.get("enabled", True)
+            if bench_enabled and (bench_cfg.get("epoch_ai") or {}).get("enabled", True)
             else None
         )
         swebench_scraper = (
             SWEBenchScraper(config, http_client=http_client)
-            if not getattr(args, "no_benchmarks", False) and bench_cfg.get("enabled", True)
+            if bench_enabled and (bench_cfg.get("swebench") or {}).get("enabled", True)
+            else None
+        )
+        eee_scraper = (
+            EveryEvalEverScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("every_eval_ever") or {}).get("enabled", True)
+            else None
+        )
+        arc_prize_scraper = (
+            ARCPrizeScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("arc_prize") or {}).get("enabled", True)
+            else None
+        )
+        livebench_scraper = (
+            LiveBenchScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("livebench_v2") or {}).get("enabled", True)
+            else None
+        )
+        tau_bench_scraper = (
+            TauBenchScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("tau_bench") or {}).get("enabled", True)
+            else None
+        )
+        lmarena_scraper = (
+            LMArenaScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("lmarena") or {}).get("enabled", True)
             else None
         )
         ats_cfg = config.get("ats_jobs_tracker", {}) or {}
@@ -2006,6 +2039,11 @@ async def async_main(args):
         papers = []
         epoch_data = None
         swebench_data = None
+        eee_data = None
+        arc_prize_data = None
+        livebench_data = None
+        tau_bench_data = None
+        lmarena_data = None
         ats_data = None
         marketplace_data = None
 
@@ -2162,6 +2200,18 @@ async def async_main(args):
             logger.info("  ↳ 评测饱和榜单 (SWE-bench)...")
             tasks["swebench"] = swebench_scraper.fetch(snapshot_date=date_str)
 
+        if eee_scraper:
+            logger.info("  ↳ 前沿基准底座与发布日维表 (Every Eval Ever)...")
+            tasks["every_eval_ever"] = eee_scraper.fetch(snapshot_date=date_str)
+
+        if tau_bench_scraper:
+            logger.info("  ↳ 多轮与语音代理榜单 (Sierra τ-bench)...")
+            tasks["tau_bench"] = tau_bench_scraper.fetch(snapshot_date=date_str)
+
+        if lmarena_scraper:
+            logger.info("  ↳ 前沿竞技场旁证 (LMArena Parquet)...")
+            tasks["lmarena"] = lmarena_scraper.fetch(snapshot_date=date_str)
+
         if arxiv_scraper:
             if not hf_papers_scraper:
                 logger.info(_progress("论文抓取 (arXiv)..."))
@@ -2285,8 +2335,71 @@ async def async_main(args):
                             (result or {}).get("submission_count", 0),
                             (result or {}).get("status", "unknown"),
                         )
+                    elif key == "every_eval_ever":
+                        eee_data = result
+                        logger.info(
+                            "  ✓ Every Eval Ever: %d 精选基准 / %d 含发布日模型 (%s)",
+                            len((result or {}).get("benchmarks") or []),
+                            ((result or {}).get("model_release_dates_meta") or {}).get("dated_models_count", 0),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "tau_bench":
+                        tau_bench_data = result
+                        logger.info(
+                            "  ✓ Sierra τ-bench: %d 轨道 / %d 提交 (%s)",
+                            len((result or {}).get("tracks") or []),
+                            (result or {}).get("parsed_submissions_total", 0),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "lmarena":
+                        lmarena_data = result
+                        logger.info(
+                            "  ✓ LMArena Parquet: %d 前沿赛道 (%s)",
+                            len((result or {}).get("tracks") or []),
+                            (result or {}).get("status", "unknown"),
+                        )
                 except Exception as e:
                     logger.warning("  ✗ %s: %s", key, e)
+
+            # Run P1 benchmark sources that benefit from EEE's global model_release_dates table
+            p1_dated_tasks = {}
+            release_dates_map = (
+                (eee_scraper.last_model_release_dates or eee_scraper.load_cached_model_release_dates())
+                if eee_scraper
+                else {}
+            )
+            if arc_prize_scraper:
+                logger.info("  ↳ 代际抽象推理基准 (ARC Prize v1/v2/v3)...")
+                p1_dated_tasks["arc_prize"] = arc_prize_scraper.fetch(
+                    snapshot_date=date_str, model_release_dates=release_dates_map
+                )
+            if livebench_scraper:
+                logger.info("  ↳ 防污染动态多维基准 (LiveBench 2.0)...")
+                p1_dated_tasks["livebench_v2"] = livebench_scraper.fetch(
+                    snapshot_date=date_str, model_release_dates=release_dates_map
+                )
+            if p1_dated_tasks:
+                p1_keys = list(p1_dated_tasks.keys())
+                p1_results = await asyncio.gather(*p1_dated_tasks.values(), return_exceptions=True)
+                for p1_k, p1_r in zip(p1_keys, p1_results):
+                    if isinstance(p1_r, Exception):
+                        logger.warning("  ✗ %s: %s", p1_k, p1_r)
+                        continue
+                    if p1_k == "arc_prize":
+                        arc_prize_data = p1_r
+                        logger.info(
+                            "  ✓ ARC Prize: %d 代基准 (%s)",
+                            len((p1_r or {}).get("generations") or []),
+                            (p1_r or {}).get("status", "unknown"),
+                        )
+                    elif p1_k == "livebench_v2":
+                        livebench_data = p1_r
+                        logger.info(
+                            "  ✓ LiveBench 2.0: %s 加权 SOTA %s%% (%s)",
+                            (p1_r or {}).get("latest_release_id") or "N/A",
+                            (p1_r or {}).get("overall_weighted_sota"),
+                            (p1_r or {}).get("status", "unknown"),
+                        )
 
             if papers:
                 papers = _merge_dedup_papers(papers)
@@ -2503,12 +2616,30 @@ async def async_main(args):
                                     dr.get("status", "unknown"),
                                 )
 
-                    if any(x is not None for x in (epoch_data, swebench_data, ats_data, marketplace_data)):
+                    if any(
+                        x is not None
+                        for x in (
+                            epoch_data,
+                            swebench_data,
+                            eee_data,
+                            arc_prize_data,
+                            livebench_data,
+                            tau_bench_data,
+                            lmarena_data,
+                            ats_data,
+                            marketplace_data,
+                        )
+                    ):
                         halflife_snapshot = build_halflife_snapshot(
                             epoch_data=epoch_data,
                             swebench_data=swebench_data,
                             ats_data=ats_data,
                             marketplace_data=marketplace_data,
+                            eee_data=eee_data,
+                            arc_prize_data=arc_prize_data,
+                            livebench_data=livebench_data,
+                            tau_bench_data=tau_bench_data,
+                            lmarena_data=lmarena_data,
                             snapshot_date=date_str,
                         )
                         if epoch_data and epoch_data.get("status") == "ok":
@@ -2518,11 +2649,27 @@ async def async_main(args):
         except Exception as e:
             logger.warning("Trend / Half-Life DB analysis skipped: %s", e)
 
-        if halflife_snapshot is None and any(x is not None for x in (epoch_data, swebench_data)):
+        if halflife_snapshot is None and any(
+            x is not None
+            for x in (
+                epoch_data,
+                swebench_data,
+                eee_data,
+                arc_prize_data,
+                livebench_data,
+                tau_bench_data,
+                lmarena_data,
+            )
+        ):
             try:
                 halflife_snapshot = build_halflife_snapshot(
                     epoch_data=epoch_data,
                     swebench_data=swebench_data,
+                    eee_data=eee_data,
+                    arc_prize_data=arc_prize_data,
+                    livebench_data=livebench_data,
+                    tau_bench_data=tau_bench_data,
+                    lmarena_data=lmarena_data,
                     snapshot_date=date_str,
                 )
             except Exception as e:
@@ -3168,6 +3315,11 @@ async def run_intel_scan(
         papers = []
         epoch_data = None
         swebench_data = None
+        eee_data = None
+        arc_prize_data = None
+        livebench_data = None
+        tau_bench_data = None
+        lmarena_data = None
         ats_data = None
         marketplace_data = None
 

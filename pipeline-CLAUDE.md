@@ -139,7 +139,7 @@
 
 ## 数据来源优先级
 
-1. 评测能力饱和曲线与公开需求侧聚合信号（Epoch AI / SWE-bench / 20 家公开招聘板 / 海外公开专家标注平台）— L0/L1/L3 锚点
+1. 评测能力饱和曲线与公开需求侧聚合信号（Epoch AI / SWE-bench / Every Eval Ever / ARC Prize / LiveBench 2.0 / Sierra τ-bench / LMArena / 20 家公开招聘板 / 海外公开专家标注平台）— L0/L1/L3 锚点
 2. 新数据集（下载量、类别、发布方）— L2 开源供给核心
 3. GitHub 仓库动态（星数变化、新仓库）
 4. 论文（方法论趋势、评估基准）

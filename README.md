@@ -26,7 +26,7 @@
 [![Data Sources](https://img.shields.io/badge/Data_Sources-6-orange.svg)](#data-sources)
 [![Skills](https://img.shields.io/badge/Skills-7-red.svg)](#claude-code-skills)
 [![REST Endpoints](https://img.shields.io/badge/REST_Endpoints-19-blue.svg)](#rest-api--dashboard)
-[![Monitored Targets](https://img.shields.io/badge/Monitored_Targets-314+-teal.svg)](#multi-source-async-crawling-engine)
+[![Monitored Targets](https://img.shields.io/badge/Monitored_Targets-319+-teal.svg)](#multi-source-async-crawling-engine)
 
 [Abstract](#abstract) · [Problem Statement](#problem-statement) · [Formal Framework](#formal-framework) · [Architecture](#architecture) · [Key Innovations](#key-innovations) · [Quick Start](#quick-start) · [CLI Reference](#cli-reference) · [REST API & Dashboard](#rest-api--dashboard) · [MCP Server](#mcp-server) · [Claude Code Skills](#claude-code-skills) · [Data Sources](#data-sources) · [Ecosystem](#ecosystem) · [References](#references)
 
@@ -36,11 +36,11 @@
 
 ## Abstract
 
-Competitive intelligence for AI training data has long been constrained by three fundamental bottlenecks: **information asymmetry**, **source fragmentation**, and **reactive monitoring**. AI Dataset Radar proposes a multi-source asynchronous competitive intelligence engine that achieves full-pipeline concurrent crawling via aiohttp across 6 active data sources and 314+ monitored targets (95 HuggingFace orgs / 51 GitHub orgs / 71 blogs / 76 benchmark curves / 20 public job boards & an overseas expert platform / arXiv + HF Papers), reduces API call volume from $O(N)$ to $O(\Delta N)$ through org-level watermark incremental scanning, and closes the loop from passive observation to proactive alerting via 7 rule-based anomaly detection checks across 4 categories.
+Competitive intelligence for AI training data has long been constrained by three fundamental bottlenecks: **information asymmetry**, **source fragmentation**, and **reactive monitoring**. AI Dataset Radar proposes a multi-source asynchronous competitive intelligence engine that achieves full-pipeline concurrent crawling via aiohttp across 6 active data sources and 319+ monitored targets (95 HuggingFace orgs / 51 GitHub orgs / 71 blogs / 7 public benchmark sources: 76 benchmark curves + 5 frontier static feeds / 20 public job boards & an overseas expert platform / arXiv + HF Papers), reduces API call volume from $O(N)$ to $O(\Delta N)$ through org-level watermark incremental scanning, and closes the loop from passive observation to proactive alerting via 7 rule-based anomaly detection checks across 4 categories.
 
 The system constructs an automated intelligence pipeline of "**collect -> analyze -> cross-correlate -> detect anomalies -> distribute alerts**", providing three-dimensional cross-analysis capabilities -- competitive matrix, dataset lineage, and org relationship graph -- while exposing a complete agent-native interface layer of 19 MCP tools + 19 REST endpoints + 7 Claude Code Skills.
 
-> **AI Dataset Radar** implements a multi-source async competitive intelligence engine covering 95 HuggingFace orgs, 51 GitHub orgs, 71 blogs, 76 benchmark curves, 20 public job boards & an overseas expert platform, and papers (arXiv + HF Papers). The system features org-level watermark incremental scanning that reduces API calls from $O(N)$ to $O(\Delta N)$, rule-based anomaly alerting with 7 rules across 4 categories, and three-dimensional cross-analysis (competitive matrix, dataset lineage, org relationship graph). It exposes 19 MCP tools, 19 REST endpoints, and 7 Claude Code Skills for agent-native integration.
+> **AI Dataset Radar** implements a multi-source async competitive intelligence engine covering 95 HuggingFace orgs, 51 GitHub orgs, 71 blogs, 7 public benchmark sources (76 benchmark curves + 5 frontier static feeds), 20 public job boards & an overseas expert platform, and papers (arXiv + HF Papers). The system features org-level watermark incremental scanning that reduces API calls from $O(N)$ to $O(\Delta N)$, rule-based anomaly alerting with 7 rules across 4 categories, and three-dimensional cross-analysis (competitive matrix, dataset lineage, org relationship graph). It exposes 19 MCP tools, 19 REST endpoints, and 7 Claude Code Skills for agent-native integration.
 
 ---
 
@@ -50,7 +50,7 @@ Competitive Intelligence (CI) in the AI training data domain faces unique engine
 
 | Root Problem | Formal Definition | Limitations of Traditional Approaches | Radar's Approach |
 |:---|:---|:---|:---|
-| **Information Asymmetry** | Competitor data releases are scattered across HF / GitHub / blogs / papers / eval curves / public job boards with no unified view | RSS subscription coverage < 30%; manual browsing efficiency $O(n)$ | Unified collection across 6 active sources and 314+ targets via aiohttp full-pipeline concurrency |
+| **Information Asymmetry** | Competitor data releases are scattered across HF / GitHub / blogs / papers / eval curves / public job boards with no unified view | RSS subscription coverage < 30%; manual browsing efficiency $O(n)$ | Unified collection across 6 active sources and 319+ targets via aiohttp full-pipeline concurrency |
 | **Source Fragmentation** | The same organization publishes information at different granularities across platforms, lacking cross-correlation | Each platform monitored independently; org-dataset-paper relationships are severed | Competitive matrix + dataset lineage + org relationship graph for three-dimensional cross-analysis |
 | **Reactive Monitoring** | Relies on manual periodic checks; anomalous changes (source outages, dataset drops, rapid growth, org changes) cannot be perceived in time | Daily/weekly report mode with 1-7 day delay | 7 rule-based anomaly detection checks across 4 categories with Email + Webhook auto-push |
 | **Incremental Efficiency** | Full-scan API quota consumption is proportional to total data volume, preventing sub-hourly scan frequency | Full pull every time, call volume $\propto N$ | Org-level watermark incremental scanning, call volume $\propto \Delta N$ |
@@ -67,7 +67,7 @@ Intelligence collection is formalized as a multi-source fusion model. Let $S$ be
 
 $$I(t) = \bigcup_{s \in S} f_s(t, \Delta t)$$
 
-Where $f_s: \mathbb{T} \times \mathbb{T} \to 2^{\mathcal{D}}$ is the source-specific collection function, and $\mathcal{D}$ is the universe of structured dataset metadata. Currently $|S| = 6$, covering $\sum_{s} |targets_s| = 314+$ active monitored targets.
+Where $f_s: \mathbb{T} \times \mathbb{T} \to 2^{\mathcal{D}}$ is the source-specific collection function, and $\mathcal{D}$ is the universe of structured dataset metadata. Currently $|S| = 6$, covering $\sum_{s} |targets_s| = 319+$ active monitored targets.
 
 ### Watermark-Driven Incremental Scanning
 
@@ -99,10 +99,10 @@ The fingerprint deduplication function `sha256(f"{rule}:{title}")[:16]` suppress
 
 ```mermaid
 flowchart TD
-    subgraph S[" 6 Active Data Sources · 314+ Targets"]
+    subgraph S[" 6 Active Data Sources · 319+ Targets"]
         direction LR
         S1["HuggingFace<br/>95 orgs"] ~~~ S2["GitHub<br/>51 orgs"] ~~~ S3["Blogs<br/>71 sources"]
-        S4["Papers<br/>arXiv + HF"] ~~~ S5["Eval Curves<br/>76 benchmarks"] ~~~ S6["Public Demand<br/>20 boards + platform"]
+        S4["Papers<br/>arXiv + HF"] ~~~ S5["Eval Curves<br/>7 public sources"] ~~~ S6["Public Demand<br/>20 boards + platform"]
     end
 
     S --> T["Trackers<br/>aiohttp async · org-level watermark"]
@@ -149,7 +149,7 @@ flowchart TD
 
 ### 1. Multi-Source Async Crawling Engine
 
-Intelligence sources for AI training data are highly dispersed -- labs publish models on HuggingFace, code on GitHub, write-ups on blogs, evaluation trajectories on public leaderboards, and leading demand signals on public job boards & expert platforms. Radar achieves full-pipeline concurrent coverage of 6 active data sources and 314+ monitored targets via aiohttp:
+Intelligence sources for AI training data are highly dispersed -- labs publish models on HuggingFace, code on GitHub, write-ups on blogs, evaluation trajectories on public leaderboards, and leading demand signals on public job boards & expert platforms. Radar achieves full-pipeline concurrent coverage of 6 active data sources and 319+ monitored targets via aiohttp:
 
 | Source | Count | Coverage |
 |:---|---:|:---|
@@ -157,7 +157,7 @@ Intelligence sources for AI training data are highly dispersed -- labs publish m
 | **Blogs** | 71 sources | Labs + researchers + independent blogs + data vendors |
 | **GitHub** | 51 orgs | AI labs + Chinese open-source + robotics + data vendors |
 | **Papers** | 2 sources | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **Benchmark Curves** | 76 curves | Epoch AI saturation trajectories + SWE-bench leaderboard tracking |
+| **Benchmark Curves** | 7 public sources | Epoch AI (76 curves) + SWE-bench + Every Eval Ever (MIT) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
 | **Public Demand Side** | 20+ sources | 20 public job boards + an overseas expert marketplace (strictly anonymized) |
 
 Fully asynchronous architecture capable of executing 500+ concurrent requests per scan, with collection latency determined by the slowest source rather than the sum of all sources. Playwright is used for blog sources requiring dynamic rendering.
@@ -388,7 +388,7 @@ Type `/` in Claude Code to invoke. Covers the complete competitive intelligence 
 | **Blogs** | 71 sources | Labs + researchers + independent blogs + data vendors |
 | **GitHub** | 51 orgs | AI labs + Chinese open-source + robotics + data vendors |
 | **Papers** | 2 sources | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **Benchmark Curves** | 76 curves | Epoch AI saturation trajectories + SWE-bench leaderboard tracking |
+| **Benchmark Curves** | 7 public sources | Epoch AI (76 curves) + SWE-bench + Every Eval Ever (MIT) + ARC Prize + LiveBench 2.0 + Sierra τ-bench + LMArena |
 | **Public Demand Side** | 20+ sources | 20 public job boards + an overseas expert marketplace (strictly anonymized) |
 
 > Vendor taxonomy, X account details, and dataset classification system available in [Data Sources Documentation](docs/data-sources.md). Output JSON Schema available in [Schema Specification](docs/schema.md).

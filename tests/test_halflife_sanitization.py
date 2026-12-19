@@ -56,7 +56,7 @@ def test_sanitizer_catches_technical_ats_and_marketplace_hosts() -> None:
 
 def test_assert_payload_sanitized_rejects_nested_leaks() -> None:
     bad_payload = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "demand_signals_public": {
             "ats": {
                 "notes": ["New roles at OpenAI and Mercor"],
@@ -65,6 +65,14 @@ def test_assert_payload_sanitized_rejects_nested_leaks() -> None:
     }
     with pytest.raises(ValueError, match="Sanitization check failed"):
         assert_payload_sanitized(bad_payload)
+
+
+@pytest.mark.parametrize("nc_token", ["BenchLM", "benchlm.ai", "BenchGap", "benchgap.net", "CC BY-NC", "cc-by-nc-4.0"])
+def test_sanitizer_blocks_noncommercial_sources(nc_token: str) -> None:
+    hits = find_forbidden_company_mentions(f"Data imported from {nc_token} benchmark index")
+    assert hits, f"Expected sanitizer to block non-commercial source/license {nc_token!r}"
+    with pytest.raises(ValueError, match="Sanitization check failed"):
+        assert_payload_sanitized({"p1_benchmarks": {"source": nc_token}})
 
 
 def test_pipeline_claude_prompt_has_no_forbidden_companies_or_commercial_overclaims() -> None:
