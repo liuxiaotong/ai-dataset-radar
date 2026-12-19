@@ -1708,11 +1708,50 @@ publish_review:
 benchmark_saturation:
   enabled: true
   epoch_ai:
+    enabled: true
     url: "https://epoch.ai/data/benchmark_data.zip"
     user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
   swebench:
+    enabled: true
     url: "https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/master/data/leaderboards.json"
     leaderboard: "Verified"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  # P1 第一批 5 个零反爬纯静态前沿基准源（全部免认证、排除 CC BY-NC 禁商用源）
+  every_eval_ever:
+    enabled: true
+    snapshot_meta_url: "https://huggingface.co/datasets/evaleval/card_backend/resolve/main/warehouse/latest/snapshot_meta.json"
+    models_url: "https://huggingface.co/datasets/evaleval/card_backend/resolve/main/warehouse/latest/models.parquet"
+    evals_view_url: "https://huggingface.co/datasets/evaleval/card_backend/resolve/main/warehouse/latest/evals_view.parquet"
+    eval_results_url: "https://huggingface.co/datasets/evaleval/card_backend/resolve/main/warehouse/latest/eval_results_view.parquet"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  arc_prize:
+    enabled: true
+    evaluations_url: "https://arcprize.org/media/data/evaluations.json"
+    models_url: "https://arcprize.org/media/data/models.json"
+    datasets_url: "https://arcprize.org/media/data/datasets.json"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  livebench_v2:
+    enabled: true
+    base_url: "https://livebench.ai"
+    known_releases:
+      - "20261014"
+      - "20261025"
+      - "20261106"
+      - "20261216"
+    max_releases: 4
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  tau_bench:
+    enabled: true
+    s3_base_url: "https://sierra-tau-bench-public.s3.us-west-2.amazonaws.com/submissions"
+    github_base_url: "https://raw.githubusercontent.com/sierra-research/tau2-bench/main/web/leaderboard/public/submissions"
+    max_concurrency: 12
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  lmarena:
+    enabled: true
+    parquet_index_url: "https://datasets-server.huggingface.co/parquet?dataset=lmarena-ai/leaderboard-dataset"
+    arenas:
+      - "agent"
+      - "webdev"
     user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
 
 ats_jobs_tracker:

@@ -31,6 +31,12 @@ EXCLUDED_FILENAMES = frozenset({"watermarks.json"})
 ALLOWED_CACHE_FILENAMES = (
     "epoch_benchmarks_last_ok.json",
     "swebench_last_ok.json",
+    "every_eval_ever_last_ok.json",
+    "eee_model_release_dates_last_ok.json",
+    "arc_prize_last_ok.json",
+    "livebench_v2_last_ok.json",
+    "tau_bench_last_ok.json",
+    "lmarena_last_ok.json",
     "ats_jobs_last_ok.json",
     "expert_marketplace_last_ok.json",
 )

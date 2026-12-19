@@ -73,12 +73,16 @@ class AsyncHTTPClient:
         params: dict = None,
         max_retries: int = DEFAULT_RETRIES,
         backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
+        timeout: Optional[aiohttp.ClientTimeout] = None,
     ) -> Optional[bytes]:
         """Async GET with retry and rate limit handling. Returns response body bytes."""
         session = await self._get_session()
+        req_kwargs = {"headers": headers, "params": params}
+        if timeout is not None:
+            req_kwargs["timeout"] = timeout
         for attempt in range(max_retries):
             try:
-                async with session.get(url, headers=headers, params=params) as resp:
+                async with session.get(url, **req_kwargs) as resp:
                     if resp.status == 200:
                         return await resp.read()
                     elif resp.status == 429:

@@ -65,23 +65,58 @@ FORBIDDEN_TECHNICAL_HOST_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("alignerr.com", re.compile(r"alignerr\.com", re.IGNORECASE)),
 )
 
+# Forbidden non-commercial benchmark aggregators / licenses (CC BY-NC) that must NEVER
+# enter commercial outputs or snapshot payloads.
+FORBIDDEN_NONCOMMERCIAL_SOURCE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("BenchLM", re.compile(r"(?<![A-Za-z0-9])benchlm(?:\.ai)?(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("BenchGap", re.compile(r"(?<![A-Za-z0-9])benchgap(?:\.net)?(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("CC BY-NC", re.compile(r"(?<![A-Za-z0-9])cc[\s_-]?by[\s_-]?nc(?![A-Za-z0-9])", re.IGNORECASE)),
+)
 
-def find_forbidden_company_mentions(
-    text: str,
-    *,
-    include_hosts: bool = True,
-) -> list[dict[str, str]]:
-    """Return list of forbidden company/platform mentions found in ``text``."""
+
+def find_forbidden_noncommercial_mentions(text: str) -> list[dict[str, str]]:
+    """Return any forbidden non-commercial source/license mentions found in ``text``."""
     raw = str(text or "")
     if not raw:
         return []
     hits: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    rules: Sequence[tuple[str, re.Pattern[str]]] = (
-        FORBIDDEN_COMPANY_RULES + FORBIDDEN_TECHNICAL_HOST_RULES
-        if include_hosts
-        else FORBIDDEN_COMPANY_RULES
-    )
+    for label, pattern in FORBIDDEN_NONCOMMERCIAL_SOURCE_RULES:
+        for m in pattern.finditer(raw):
+            matched = m.group(0)
+            key = (label, matched.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            start = max(0, m.start() - 24)
+            end = min(len(raw), m.end() + 24)
+            hits.append(
+                {
+                    "entity": label,
+                    "match": matched,
+                    "excerpt": raw[start:end].replace("\n", " ").strip(),
+                }
+            )
+    return hits
+
+
+def find_forbidden_company_mentions(
+    text: str,
+    *,
+    include_hosts: bool = True,
+    include_noncommercial: bool = True,
+) -> list[dict[str, str]]:
+    """Return list of forbidden company/platform/non-commercial mentions found in ``text``."""
+    raw = str(text or "")
+    if not raw:
+        return []
+    hits: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    rules: list[tuple[str, re.Pattern[str]]] = list(FORBIDDEN_COMPANY_RULES)
+    if include_hosts:
+        rules.extend(FORBIDDEN_TECHNICAL_HOST_RULES)
+    if include_noncommercial:
+        rules.extend(FORBIDDEN_NONCOMMERCIAL_SOURCE_RULES)
     for label, pattern in rules:
         for m in pattern.finditer(raw):
             matched = m.group(0)
