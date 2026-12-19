@@ -13,9 +13,12 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from halflife_sanitizer import (
+    assert_payload_external_clean,
     assert_payload_sanitized,
+    audit_payload_internal_planning,
     audit_payload_sanitization,
     find_forbidden_company_mentions,
+    find_forbidden_internal_planning_mentions,
 )
 from halflife_snapshot import build_halflife_snapshot, format_halflife_prompt_section
 from insights_verifier import verify_insights_text
@@ -35,6 +38,13 @@ FORBIDDEN_SAMPLES = [
     "Surge AI",
     "Turing",
     "Alignerr",
+    "iMerit",
+    "SuperAnnotate",
+    "海天瑞声",
+    "DataOcean AI",
+    "数据堂",
+    "Datatang",
+    "APEX-Agents",
 ]
 
 
@@ -205,3 +215,132 @@ def test_insights_verifier_blocks_company_leaks_and_commercial_window_overclaims
     bad_stage = clean_draft.replace("| L0 先行 |", "| 早期阶段 |")
     v_stage = verify_insights_text(bad_stage, report)
     assert any(v.code == "INVALID_SIGNAL_STAGE" for v in v_stage)
+
+
+@pytest.mark.parametrize(
+    "bad_term",
+    [
+        "2 个月生产周期 > 1 个月有效窗口",
+        "私有 NDA 商业售卖窗口",
+        "优先押注蓝海环境",
+        "立即立项窗口",
+        "具备安全余量，择优切入交付",
+        "饱和撤退池",
+        "高斜率抢窗口",
+        "Go/Retreat Decision Radar",
+        "Priority Bets",
+        "Saturated Retreat",
+        "Actionable Climb",
+        "High-Slope Sprint",
+        "Durable Window",
+        "零付费 API",
+        "排除禁商用源",
+        "non-commercial sources excluded",
+        "比竞争对手更早发现",
+    ],
+)
+def test_sanitizer_blocks_internal_planning_terms_in_snapshot_copy(bad_term: str) -> None:
+    hits = find_forbidden_internal_planning_mentions(bad_term)
+    assert hits, f"Expected internal planning term check to catch {bad_term!r}"
+    with pytest.raises(ValueError, match="External copy check failed"):
+        assert_payload_external_clean({"scope_note": {"zh": bad_term}})
+
+
+def test_build_halflife_snapshot_is_free_of_internal_planning_terms_and_unifies_scores() -> None:
+    snap = build_halflife_snapshot(
+        epoch_data={
+            "status": "ok",
+            "latest_eval_date": "2026-12-18",
+            "cohorts": [
+                {
+                    "era": "2025-2026",
+                    "label_zh": "2025–2026",
+                    "label_en": "2025–2026",
+                    "n_50_to_70": 5,
+                    "median_months_50_to_70": 4.1,
+                    "values_50_to_70": [2.1, 3.2, 4.1, 7.9, 9.1],
+                }
+            ],
+            "edi_benchmarks": [
+                {
+                    "file": "os_world_external.csv",
+                    "name": "OSWorld",
+                    "peak_sota": 72.1,
+                    "edi_slope": 0.1522,
+                    "release_year": 2024,
+                    "latest_eval_date": "2026-07-01",
+                },
+                {
+                    "file": "terminalbench_external.csv",
+                    "name": "Terminal Bench",
+                    "peak_sota": 84.7,
+                    "edi_slope": 0.1647,
+                    "release_year": 2025,
+                    "latest_eval_date": "2026-07-01",
+                },
+                {
+                    "file": "weirdml_v3_external.csv",
+                    "name": "WeirdML v3",
+                    "peak_sota": 43.1,
+                    "edi_slope": 0.167,
+                    "release_year": 2026,
+                    "latest_eval_date": "2026-11-13",
+                },
+                {
+                    "file": "rli_external.csv",
+                    "name": "Remote Labor Index",
+                    "peak_sota": 41.2,
+                    "edi_slope": 0.1425,
+                    "release_year": 2025,
+                    "latest_eval_date": "2026-11-18",
+                },
+            ],
+        },
+        eee_data={
+            "status": "ok",
+            "benchmarks": [
+                {"id": "eee_cua_bench", "name": "CUA-Bench", "peak_sota": 19.17, "track_zh": "企业桌面 CUA", "track_en": "Desktop CUA"},
+                {"id": "eee_osworld_verified", "name": "OSWorld Verified", "peak_sota": 86.1, "latest_date": "2026-11-18", "track_zh": "单机桌面 Agent", "track_en": "Desktop OS Agent"},
+                {"id": "eee_scicode", "name": "SciCode", "peak_sota": 67.71, "latest_date": "2026-06-01", "track_zh": "科学计算编程", "track_en": "Scientific Coding"},
+                {"id": "eee_hlab_legal", "name": "HLAB Legal", "peak_sota": 27.92, "latest_date": "2026-12-17", "track_zh": "执业法律推理", "track_en": "Legal Reasoning & Practice"},
+            ],
+        },
+        terminal_bench_data={
+            "status": "ok",
+            "display_name": "Terminal-Bench 4.1",
+            "peak_sota": 68.18,
+            "single_model_peak_sota": 68.18,
+            "single_model_ci95_half_width": 2.1,
+            "router_peak_sota": 71.21,
+            "router_ci95_half_width": 2.88,
+            "latest_eval_date": "2026-12-18",
+        },
+        snapshot_date="2026-12-20",
+    )
+    assert audit_payload_sanitization(snap) == []
+    assert audit_payload_internal_planning(snap) == []
+
+    # Scatter quadrant unified with OSWorld Verified (86.1%) and Terminal-Bench 4.1 (68.2% ± 2.1%)
+    pts = {p["short_label"]: p for p in snap["slope_sota_quadrant"]["points"]}
+    assert "Terminal Bench" not in pts
+    assert pts["Terminal-Bench 4.1"]["sota_pct"] == 68.2
+    assert pts["Terminal-Bench 4.1"]["stderr_pct"] == pytest.approx(2.1, abs=0.05)
+    assert pts["OSWorld Verified"]["sota_pct"] == 86.1
+    assert pts["WeirdML v3"]["durability_band"] == "moderate"
+
+    # Radar attribution & SciCode legacy demotion & CUA-Bench exclusion
+    quads = snap["saturation_quadrants"]
+    all_active = quads["low_saturation"] + quads["climbing"] + quads["warning"] + quads["near_saturated"]
+    by_name = {x["name"]: x for x in all_active}
+    assert "CUA-Bench" not in by_name
+    assert "SciCode" not in by_name
+    assert any(x["name"] == "SciCode" and "Legacy" in x["status_tag_en"] for x in quads["stale_pending_retest"])
+    assert by_name["HLAB Legal"]["source_label"] == "Vals AI"
+    assert by_name["Remote Labor Index"]["source_label"] == "CAIS / Epoch AI"
+    assert "65.3%" in by_name["WeirdML v3"]["note_zh"] and "65.3%" in by_name["WeirdML v3"]["note_en"]
+    assert "68.2% ± 2.1%" in by_name["Terminal-Bench 4.1"]["note_zh"]
+    assert "71.2% ± 2.9%" in by_name["Terminal-Bench 4.1"]["note_zh"]
+    # Cohort IQR computed
+    c0 = snap["benchmark_saturation"]["cohorts"][0]
+    assert c0["q1_months_50_to_70"] == pytest.approx(3.2, abs=0.05)
+    assert c0["q3_months_50_to_70"] == pytest.approx(7.9, abs=0.05)

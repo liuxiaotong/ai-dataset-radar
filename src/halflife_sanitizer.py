@@ -54,6 +54,13 @@ FORBIDDEN_COMPANY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         "Invisible Technologies",
         re.compile(r"(?<![A-Za-z0-9])invisible[\s_-]?tech(?:nologies)?(?![A-Za-z0-9])", re.IGNORECASE),
     ),
+    ("iMerit", re.compile(r"(?<![A-Za-z0-9])imerit(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("SuperAnnotate", re.compile(r"(?<![A-Za-z0-9])super[\s_-]?annotate(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("海天瑞声", re.compile(r"海天瑞声")),
+    ("DataOcean AI", re.compile(r"(?<![A-Za-z0-9])data[\s_-]?ocean(?:\s*ai)?(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("数据堂", re.compile(r"数据堂")),
+    ("Datatang", re.compile(r"(?<![A-Za-z0-9])datatang(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("APEX-Agents", re.compile(r"(?<![A-Za-z0-9])apex[\s_-]?agents(?![A-Za-z0-9])", re.IGNORECASE)),
 )
 
 # Extra technical ATS / marketplace domains that must never leak into external outputs
@@ -163,6 +170,94 @@ def audit_payload_sanitization(
         for h in find_forbidden_company_mentions(payload, include_hosts=include_hosts):
             findings.append({"path": path, **h})
     return findings
+
+
+# Forbidden internal planning, commercial-schedule, and negative-license wording that
+# must never appear in external Half-Life Observatory snapshots or public UI copy.
+FORBIDDEN_INTERNAL_PLANNING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("生产周期", re.compile(r"生产周期")),
+    ("有效窗口", re.compile(r"有效窗口")),
+    ("售卖窗口", re.compile(r"售卖窗口")),
+    ("押注", re.compile(r"押注")),
+    ("立项", re.compile(r"立项")),
+    ("安全余量", re.compile(r"安全余量")),
+    ("进退决策", re.compile(r"进退决策|进退象限|进退分区")),
+    ("撤退", re.compile(r"撤退")),
+    ("抢窗", re.compile(r"抢窗")),
+    ("切入", re.compile(r"切入")),
+    ("收尾", re.compile(r"收尾")),
+    ("临线", re.compile(r"临线")),
+    ("蓝海", re.compile(r"蓝海")),
+    ("零付费 API", re.compile(r"零(?:新增)?付费\s*API|零新增密钥", re.IGNORECASE)),
+    ("排除禁商用源", re.compile(r"排除禁商用源|non-commercial sources excluded", re.IGNORECASE)),
+    ("比竞争对手更早", re.compile(r"比竞争对手更早|before competitors", re.IGNORECASE)),
+    ("Go/Retreat", re.compile(r"Go/Retreat", re.IGNORECASE)),
+    ("Priority Bet", re.compile(r"Priority\s+Bets?", re.IGNORECASE)),
+    ("Saturated Retreat", re.compile(r"Saturated\s+Retreat", re.IGNORECASE)),
+    ("Actionable Climb", re.compile(r"Actionable\s+Climb", re.IGNORECASE)),
+    ("High-Slope Sprint", re.compile(r"High-Slope\s+Sprint", re.IGNORECASE)),
+    ("Durable Window", re.compile(r"Durable\s+Window", re.IGNORECASE)),
+    ("selling window", re.compile(r"selling\s+windows?|commercial\s+windows?", re.IGNORECASE)),
+    ("zero paid APIs", re.compile(r"zero\s+(?:added\s+)?(?:paid\s+)?api(?:\s*keys?|s)", re.IGNORECASE)),
+)
+
+
+def find_forbidden_internal_planning_mentions(text: str) -> list[dict[str, str]]:
+    """Return any forbidden internal planning / schedule terms found in ``text``."""
+    raw = str(text or "")
+    if not raw:
+        return []
+    hits: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for label, pattern in FORBIDDEN_INTERNAL_PLANNING_RULES:
+        for m in pattern.finditer(raw):
+            matched = m.group(0)
+            key = (label, matched.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            start = max(0, m.start() - 24)
+            end = min(len(raw), m.end() + 24)
+            hits.append(
+                {
+                    "entity": label,
+                    "match": matched,
+                    "excerpt": raw[start:end].replace("\n", " ").strip(),
+                }
+            )
+    return hits
+
+
+def audit_payload_internal_planning(
+    payload: Any,
+    *,
+    path: str = "$",
+) -> list[dict[str, str]]:
+    """Recursively audit a JSON-serializable object for internal planning / schedule terms."""
+    findings: list[dict[str, str]] = []
+    if isinstance(payload, Mapping):
+        for k, v in payload.items():
+            findings.extend(audit_payload_internal_planning(v, path=f"{path}.{k}"))
+    elif isinstance(payload, (list, tuple)):
+        for idx, item in enumerate(payload):
+            findings.extend(audit_payload_internal_planning(item, path=f"{path}[{idx}]"))
+    elif isinstance(payload, str):
+        for h in find_forbidden_internal_planning_mentions(payload):
+            findings.append({"path": path, **h})
+    return findings
+
+
+def assert_payload_external_clean(payload: Any, *, context: str = "external output") -> None:
+    """Assert payload has zero forbidden company/NC names AND zero internal planning copy."""
+    assert_payload_sanitized(payload, context=context)
+    planning_hits = audit_payload_internal_planning(payload)
+    if planning_hits:
+        details = "; ".join(
+            f"{f['path']} matched {f['entity']} ({f['match']!r})" for f in planning_hits[:8]
+        )
+        raise ValueError(
+            f"External copy check failed for {context}: found {len(planning_hits)} internal term(s): {details}"
+        )
 
 
 def assert_payload_sanitized(payload: Any, *, context: str = "external output") -> None:

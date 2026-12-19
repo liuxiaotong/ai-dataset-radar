@@ -23,34 +23,37 @@ before emitting JSON or Markdown prompt sections.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import statistics
 from typing import Any, Mapping, Optional
 
-from halflife_sanitizer import assert_payload_sanitized
+from halflife_sanitizer import assert_payload_external_clean, assert_payload_sanitized
 
 SCHEMA_VERSION = "3.0"
 SATURATION_LOW_MAX_PCT = 40.0
 SATURATION_CLIMBING_MAX_PCT = 60.0
 SATURATION_THRESHOLD_PCT = 70.0
-SLOPE_QUADRANT_SPLIT = 0.15
+SLOPE_LOW_MAX = 0.10
+SLOPE_HIGH_MIN = 0.20
+SLOPE_QUADRANT_SPLIT = SLOPE_HIGH_MIN
 STALE_H2_CUTOFF_DATE = "2026-07-01"
 
 SCOPE_NOTE = {
     "zh": (
-        "基于 11 大纯公开商用友好开放许可评测源（Epoch AI CC BY 4.0、SWE-bench MIT、Every Eval Ever CC BY 4.0、"
-        "ARC Prize、LiveBench 2.0 Apache 2.0、Sierra τ-bench / τ-Voice v2 MIT、LMArena Agent CC BY 4.0、"
-        "Terminal-Bench 滚动最新版 Apache 2.0、OSWorld-V2 滚动最新版 Apache 2.0、KernelBench 硬件 Roofline MIT "
-        "与 CyberGym / CyberBinGym Apache 2.0）及匿名聚合需求侧公开信号（零付费 API，仅接入商用友好开放许可源）。"
-        "全口径统一以 70% SOTA 为饱和撤退线，50%→70% 耗时经标准误门槛（stderr ≤ 5% 且跨线幅度 ≥ 1.5σ）去噪并合并 2023–2024 组；"
-        "公开评测半衰期衡量公开基准能力压缩速度，不等同于私有 NDA 商业售卖窗口，且单次 pass^1 过 70% 不等同于连续 pass^4 生产可部署。"
+        "基于公开、可复现的评测数据源持续追踪（Epoch AI、Every Eval Ever、SWE-bench、ARC Prize、LiveBench 2.0、"
+        "Sierra τ-bench / τ-Voice v2、LMArena Agent、Terminal-Bench、OSWorld-V2、KernelBench 与 CyberGym / CyberBinGym），"
+        "并结合匿名聚合的行业公开招聘与专家任务市场统计；各基准原始题库与评测规则遵循其原主办方许可条款。"
+        "全口径采用统一 70% 饱和线，50%→70% 耗时经标准误过滤（stderr ≤ 5% 且跨线幅度 ≥ 1.5σ）并合并 2023–2024 队列"
+        "（仅统计截至观测日已跨线基准，近期队列存在右删失效应）。"
+        "公开基准饱和速度反映公开评测集的区分度衰减，不等同于真实专有任务的复杂度，且单次 pass^1 过 70% 不等同于连续 pass^4 生产可用。"
     ),
     "en": (
-        "Built strictly on 11 commercial-safe, open-licensed public benchmark feeds (Epoch AI CC BY 4.0, SWE-bench MIT, "
-        "Every Eval Ever CC BY 4.0, ARC Prize, LiveBench 2.0 Apache 2.0, Sierra τ-bench / τ-Voice v2 MIT, "
-        "LMArena Agent CC BY 4.0, rolling Terminal-Bench Apache 2.0, rolling OSWorld-V2 Apache 2.0, "
-        "KernelBench GPU Roofline MIT, and CyberGym / CyberBinGym Apache 2.0) plus anonymized public demand-side aggregates "
-        "(zero paid APIs; open commercial-friendly licenses only). All panels use a unified 70% SOTA saturation threshold, "
-        "filter 50%→70% crossings by stderr ≤ 5% & ≥ 1.5σ jump, and merge 2023–2024 cohorts. Public benchmark half-life "
-        "measures capability compression—not private NDA commercial windows—and single-trial pass^1 ≥ 70% does not equal pass^4 production reliability."
+        "Continuously compiled from public, reproducible evaluation feeds (Epoch AI, Every Eval Ever, SWE-bench, ARC Prize, "
+        "LiveBench 2.0, Sierra τ-bench / τ-Voice v2, LMArena Agent, Terminal-Bench, OSWorld-V2, KernelBench, and CyberGym / "
+        "CyberBinGym) alongside anonymized public hiring and specialist market statistics; underlying benchmark datasets remain "
+        "governed by their respective upstream licenses. Panels reference a unified 70% saturation threshold, filtering 50%→70% "
+        "crossings at stderr ≤ 5% and ≥ 1.5σ step size with 2023–2024 merged (covering only benchmarks reaching 70% by the "
+        "observation date; recent cohorts are subject to right-censoring). Public benchmark compression reflects test-set "
+        "headroom rather than real-world task difficulty, and single-trial pass^1 ≥ 70% does not imply pass^4 operational reliability."
     ),
 }
 
@@ -77,8 +80,9 @@ _EPOCH_RADAR_SPECS: tuple[dict[str, str], ...] = (
         "file": "rli_external.csv",
         "id": "epoch_rli",
         "name": "Remote Labor Index",
-        "track_zh": "真实远程经济项目交付",
-        "track_en": "Real Remote Labor Delivery",
+        "source_label": "CAIS / Epoch AI",
+        "track_zh": "真实远程任务交付",
+        "track_en": "End-to-End Remote Tasks",
         "demand_key": "enterprise_work",
     },
     {
@@ -117,9 +121,11 @@ _EPOCH_RADAR_SPECS: tuple[dict[str, str], ...] = (
         "file": "weirdml_v3_external.csv",
         "id": "epoch_weirdml_v3",
         "name": "WeirdML v3",
-        "track_zh": "非常规机器学习实验",
-        "track_en": "Non-Standard ML Experiments",
+        "track_zh": "开放式机器学习实验",
+        "track_en": "Open-Ended ML Research",
         "demand_key": "eval_bench",
+        "note_zh": "效率加权分 43.1%（全预算上限 65.3%）",
+        "note_en": "Efficiency-weighted 43.1% (65.3% full-budget max)",
     },
 )
 
@@ -158,8 +164,8 @@ _SCATTER_FEATURED_NAMES: dict[str, str] = {
     "weirdml v3": "WeirdML v3",
     "spireclimb": "SpireClimb",
     "balrog": "Balrog",
-    "osworld": "OSWorld v1",
-    "terminal bench": "Terminal Bench",
+    "osworld": "OSWorld Verified",
+    "terminal bench": "Terminal-Bench 4.1",
     "simpleqa verified": "SimpleQA",
     "gpqa diamond": "GPQA Diamond",
     "arc-agi-2": "ARC-AGI-2",
@@ -167,48 +173,75 @@ _SCATTER_FEATURED_NAMES: dict[str, str] = {
 }
 
 
+def _slope_tier_band(slope: Optional[float]) -> Optional[str]:
+    if slope is None:
+        return None
+    val = float(slope)
+    if val < SLOPE_LOW_MAX:
+        return "durable"
+    if val < SLOPE_HIGH_MIN:
+        return "moderate"
+    return "flash"
+
+
 def _durability_labels(band: Optional[str]) -> tuple[str, str]:
     if band == "durable":
-        return ("长窗口·耐久", "Durable Window")
+        return ("低斜率·缓升", "Low-Slope, Gradual")
     if band == "flash":
-        return ("高斜率·抢窗口", "High-Slope Sprint")
+        return ("高斜率·加速", "High-Slope Rise")
     if band == "moderate":
-        return ("稳步爬坡", "Steady Climb")
+        return ("中斜率·稳步爬坡", "Moderate Slope")
     return ("", "")
 
 
 def _classify_scatter_zone(sota_pct: float, slope: float) -> tuple[str, str, str]:
     if sota_pct < SATURATION_LOW_MAX_PCT:
-        if slope < SLOPE_QUADRANT_SPLIT:
-            return ("long_window_bet", "长窗口高难押注", "Long-Window Hard Bet")
-        return ("high_slope_bet", "高斜率抢窗口", "High-Slope Sprint Bet")
+        if slope < SLOPE_HIGH_MIN:
+            return ("low_slope_frontier", "低斜率高难前沿", "Low-Slope Hard Frontier")
+        return ("high_slope_frontier", "高斜率加速前沿", "High-Slope Accelerating Frontier")
     if sota_pct < SATURATION_CLIMBING_MAX_PCT:
-        return ("climbing_40_60", "可切入爬坡", "Actionable Climb")
+        return ("climbing_40_60", "中段爬坡带 (40%–60%)", "Climbing Band (40%–60%)")
     if sota_pct < SATURATION_THRESHOLD_PCT:
-        return ("warning_60_70", "临线警戒", "Pre-Saturation Warning")
-    return ("saturated_retreat", "饱和撤退", "Saturated Retreat")
+        return ("warning_60_70", "临饱和预警 (60%–70%)", "Near-Saturation Watch (60%–70%)")
+    return ("saturated_70_plus", "已饱和区间 (≥70%)", "Saturated Benchmarks (≥70%)")
 
 
 def _build_slope_sota_quadrant(
     epoch_data: Mapping[str, Any],
     *,
     osworld_v2_data: Optional[Mapping[str, Any]] = None,
+    terminal_bench_data: Optional[Mapping[str, Any]] = None,
+    eee_data: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Build structured dataset for the 'Capability Slope × Current SOTA' quadrant scatter chart."""
     edi_rows = epoch_data.get("edi_benchmarks") or []
     points: list[dict[str, Any]] = []
     zone_counts: dict[str, int] = {
-        "long_window_bet": 0,
-        "high_slope_bet": 0,
+        "low_slope_frontier": 0,
+        "high_slope_frontier": 0,
         "climbing_40_60": 0,
         "warning_60_70": 0,
-        "saturated_retreat": 0,
+        "saturated_70_plus": 0,
     }
     osw_live_ok = (
         isinstance(osworld_v2_data, Mapping)
         and osworld_v2_data.get("status") in ("ok", "degraded_fallback")
         and osworld_v2_data.get("peak_sota") is not None
     )
+    tb_live_ok = (
+        isinstance(terminal_bench_data, Mapping)
+        and terminal_bench_data.get("status") in ("ok", "degraded_fallback")
+        and (
+            terminal_bench_data.get("single_model_peak_sota") is not None
+            or terminal_bench_data.get("peak_sota") is not None
+        )
+    )
+    eee_by_id = {
+        str(b.get("id") or ""): b
+        for b in ((eee_data or {}).get("benchmarks") or [])
+        if isinstance(b, Mapping)
+    }
+    osw_v1_eee = eee_by_id.get("eee_osworld_verified") or {}
 
     for row in edi_rows:
         if not isinstance(row, Mapping):
@@ -227,6 +260,7 @@ def _build_slope_sota_quadrant(
         latest_dt = str(row.get("latest_eval_date") or "")
         sota_f = round(float(sota), 1)
         slope_f = round(float(slope), 4)
+        se_val = row.get("peak_stderr")
         short_lbl = _SCATTER_FEATURED_NAMES.get(key_l, bname)
 
         # Override lagged Epoch OSWorld 2.0 (31.4% July) with live first-party rolling OSWorld-V2
@@ -235,6 +269,22 @@ def _build_slope_sota_quadrant(
             bname = str(osworld_v2_data.get("display_name") or "OSWorld-V2")
             short_lbl = bname
             latest_dt = str(osworld_v2_data.get("latest_eval_date") or latest_dt)
+
+        # Unify OSWorld v1 (Epoch 72.1%) with OSWorld Verified (86.1%) to eliminate same-page drift
+        if file_name == "os_world_external.csv" and osw_v1_eee.get("peak_sota") is not None:
+            sota_f = round(float(osw_v1_eee["peak_sota"]), 1)
+            bname = "OSWorld Verified"
+            short_lbl = "OSWorld Verified"
+            latest_dt = str(osw_v1_eee.get("latest_date") or latest_dt)
+
+        # Unify legacy Epoch Terminal Bench (84.7%) with live Terminal-Bench 4.1 single-model (68.2% ± 2.1%)
+        if file_name == "terminalbench_external.csv" and tb_live_ok:
+            tb_s = float(terminal_bench_data.get("single_model_peak_sota") or terminal_bench_data["peak_sota"])
+            sota_f = round(tb_s, 1)
+            bname = str(terminal_bench_data.get("display_name") or "Terminal-Bench 4.1")
+            short_lbl = bname
+            se_val = terminal_bench_data.get("single_model_ci95_half_width") or se_val
+            latest_dt = str(terminal_bench_data.get("latest_eval_date") or latest_dt)
 
         # Mark CL-bench / CL-bench Life missing 2026 H2 flagships explicitly as stale pending retest
         is_stale_pending = file_name in ("cl_bench_external.csv", "cl_bench_life_external.csv") or (
@@ -245,7 +295,7 @@ def _build_slope_sota_quadrant(
         if not is_stale_pending:
             zone_counts[zone_id] = zone_counts.get(zone_id, 0) + 1
         is_featured = key_l in _SCATTER_FEATURED_NAMES
-        dur_band = row.get("durability_band")
+        dur_band = _slope_tier_band(slope_f)
         dur_zh, dur_en = _durability_labels(dur_band)
         points.append(
             {
@@ -254,9 +304,9 @@ def _build_slope_sota_quadrant(
                 "short_label": short_lbl,
                 "sota_pct": sota_f,
                 "slope": slope_f,
-                "slope_source": "epoch_edi_4pl_irt",
+                "slope_source": "epoch_eci_4pl_irt",
                 "edi": row.get("edi"),
-                "stderr_pct": row.get("peak_stderr"),
+                "stderr_pct": se_val,
                 "durability_band": dur_band,
                 "durability_zh": dur_zh,
                 "durability_en": dur_en,
@@ -274,25 +324,28 @@ def _build_slope_sota_quadrant(
         )
 
     points.sort(key=lambda p: (p["sota_pct"], -p["slope"]))
+    se_reported_count = sum(1 for p in points if p.get("stderr_pct") is not None and float(p["stderr_pct"]) > 0.2)
     return {
         "x_metric": "current_sota_pct",
-        "y_metric": "epoch_edi_slope_scaled",
+        "y_metric": "epoch_eci_slope_scaled",
         "x_thresholds": [SATURATION_LOW_MAX_PCT, SATURATION_CLIMBING_MAX_PCT, SATURATION_THRESHOLD_PCT],
-        "y_slope_split": SLOPE_QUADRANT_SPLIT,
-        "source_attribution": "Epoch AI 4PL IRT (edi_scores.csv, CC BY 4.0)",
+        "y_slope_split": SLOPE_HIGH_MIN,
+        "y_slope_thresholds": [SLOPE_LOW_MAX, SLOPE_HIGH_MIN],
+        "se_reported_count": se_reported_count,
+        "source_attribution": "Epoch AI 4PL IRT (CC BY 4.0)",
         "frontier_eci_latest": epoch_data.get("frontier_eci_latest"),
         "points_count": len(points),
         "featured_count": sum(1 for p in points if p["is_featured_plot"]),
         "zone_counts": zone_counts,
         "methodology_note_zh": (
-            "横轴为最新公开 SOTA（%），竖向分区线为 40% / 60% / 70%（统一饱和撤退线）；"
-            "纵轴为 Epoch AI 4PL IRT 能力斜率（estimated_slope_scaled，斜率越低窗口越耐久，斜率越高突破越迅猛）；"
-            "水平误差棒标注原始 CSV 报告的 ±1 SE 标准误，带 * 灰点表示缺 2026 H2 旗舰待复测（已移出核心蓝海押注）。"
+            f"横轴为最新公开 SOTA（%），竖向参考线为 40% / 60% / 70%（统一 70% 饱和线）；"
+            f"纵轴为 Epoch AI 4PL IRT 能力斜率，水平虚线与下方卡片统一三档口径（<0.10 低斜率·缓升 / 0.10–0.20 中斜率·稳步爬坡 / ≥0.20 高斜率·加速）；"
+            f"水平误差棒仅对上游报告标准误的 {se_reported_count}/{len(points)} 项基准绘制 ±1 SE（或 95% CI），带 * 灰点表示缺 2026 H2 旗舰待复测。"
         ),
         "methodology_note_en": (
-            "X-axis: latest public SOTA (%) with 40% / 60% / 70% (unified retreat) zone lines. "
-            "Y-axis: Epoch AI 4PL IRT capability slope (estimated_slope_scaled; lower = longer durable window, "
-            "higher = steeper sweep). Whiskers show ±1 SE; muted * points denote benchmarks missing 2026 H2 flagships (pending retest)."
+            f"X-axis: latest public SOTA (%) with 40% / 60% / 70% (unified 70% saturation threshold) reference lines. "
+            f"Y-axis: Epoch AI 4PL IRT capability slope with unified three-tier bands (<0.10 Low-Slope, Gradual / 0.10–0.20 Moderate Slope / ≥0.20 High-Slope Rise) aligned with cards below. "
+            f"Whiskers show ±1 SE (or 95% CI) for the {se_reported_count}/{len(points)} benchmarks reporting upstream error bars; muted * points denote missing 2026 H2 flagships (pending retest)."
         ),
         "points": points,
     }
@@ -332,7 +385,6 @@ def _build_environment_rotation(
         else None
     )
     osw2_epoch = edi_by_file.get("osworld_2_external.csv") or {}
-    cua = eee_by_id.get("eee_cua_bench") or {}
     gpqa_epoch = extra_by_file.get("gpqa_diamond.csv") or edi_by_file.get("gpqa_diamond.csv") or {}
     gpqa_eee = eee_by_id.get("eee_gpqa_diamond") or {}
     erdos = extra_by_file.get("frontiermath_erdos.csv") or {}
@@ -353,42 +405,39 @@ def _build_environment_rotation(
 
     pairs: list[dict[str, Any]] = []
 
-    # Pair 1: Legacy static code benchmark retired -> Live OSWorld-V2 / <40% CUA-Bench
+    # Pair 1: Legacy static code benchmark retired -> Live OSWorld-V2 real multi-app desktop OS
     osw2_sota = osw_live["peak_sota"] if osw_live else osw2_epoch.get("peak_sota")
     osw2_name = str(osw_live.get("display_name") or "OSWorld-V2") if osw_live else "OSWorld 2.0"
-    cua_sota = cua.get("peak_sota")
-    if swe_peak is not None and (osw2_sota is not None or cua_sota is not None):
-        next_targets = []
-        if osw2_sota is not None:
-            next_targets.append(
-                {
-                    "name": osw2_name,
-                    "sota_pct": round(float(osw2_sota), 1),
-                    "edi_slope": None if osw_live else osw2_epoch.get("edi_slope"),
-                    "cost_summary": (osw_live.get("cost_summary") if osw_live else osw2_epoch.get("cost_summary")),
-                }
-            )
-        if cua_sota is not None:
-            next_targets.append(
-                {
-                    "name": "CUA-Bench",
-                    "sota_pct": round(float(cua_sota), 1),
-                    "edi_slope": None,
-                    "cost_summary": None,
-                }
-            )
+    if swe_peak is not None and osw2_sota is not None:
+        next_targets = [
+            {
+                "name": osw2_name,
+                "sota_pct": round(float(osw2_sota), 1),
+                "edi_slope": None if osw_live else osw2_epoch.get("edi_slope"),
+                "cost_summary": (osw_live.get("cost_summary") if osw_live else osw2_epoch.get("cost_summary")),
+            }
+        ]
+        osw2_partial = osw_live.get("peak_partial_score") if osw_live else None
         pairs.append(
             {
                 "id": "code_to_desktop_env",
-                "title_zh": "旧代静态代码题污染退役 → 真实桌面 / CUA 新环境接棒",
-                "title_en": "Legacy Code Bench Retired → Real Desktop / CUA Envs",
+                "title_zh": "旧代静态代码题污染退役 → 真实桌面 OS 交互环境接棒",
+                "title_en": "Legacy Code Bench Retired → Real Desktop OS Environments",
                 "legacy_name": "SWE-bench Verified",
                 "legacy_sota": round(float(swe_peak), 1),
                 "legacy_reason_zh": f"污染退役 · 自 {swe_last} 停更",
-                "legacy_reason_en": f"Contaminated · Stalled {swe_last}",
+                "legacy_reason_en": f"Deprecated (Contamination) · Stalled {swe_last}",
                 "next_targets": next_targets,
-                "next_note_zh": "真实 GUI 长程环境 · OSWorld-V2 爬坡 / CUA-Bench <40% 蓝海",
-                "next_note_en": "Real multi-app GUI envs · OSWorld-V2 climbing / CUA-Bench <40%",
+                "next_note_zh": (
+                    f"真实跨应用桌面环境 · 108 题全量二值 {float(osw2_sota):.1f}%（部分分 {float(osw2_partial):.1f}%）"
+                    if osw2_partial is not None
+                    else "真实跨应用桌面环境 · 交互式 OS 任务仍具充足区分度"
+                ),
+                "next_note_en": (
+                    f"Real multi-app desktop OS · {float(osw2_sota):.1f}% binary across 108 tasks ({float(osw2_partial):.1f}% partial)"
+                    if osw2_partial is not None
+                    else "Real multi-app desktop OS environments with substantial headroom"
+                ),
             }
         )
 
@@ -408,21 +457,21 @@ def _build_environment_rotation(
         pairs.append(
             {
                 "id": "static_qa_to_frontier_math_sys",
-                "title_zh": "博士静态知识 QA 见顶 → <40% 开放数学、硬件算子与安全",
-                "title_en": "Static PhD QA Ceiling → <40% Open Math, GPU Kernels & Security",
+                "title_zh": "博士静态知识 QA 饱和 → <40% 开放数学、硬件算子与安全",
+                "title_en": "Static PhD QA Saturated → <40% Open Math, GPU Kernels & Security",
                 "legacy_name": "GPQA Diamond",
                 "legacy_sota": round(float(gpqa_sota), 1),
-                "legacy_reason_zh": "静态见顶 · 公开题集区分度耗尽",
-                "legacy_reason_en": "Static ceiling · headroom exhausted",
+                "legacy_reason_zh": "静态饱和 · 公开题集区分度耗尽",
+                "legacy_reason_en": "Saturated (Static) · headroom exhausted",
                 "next_targets": next_hard[:3],
-                "next_note_zh": "2026 H2 实测真蓝海（<40% · 已移出缺 H2 旗舰的 CL-bench）",
-                "next_note_en": "Verified 2026 H2 <40% blue oceans (stale CL-bench excluded)",
+                "next_note_zh": "2026 H2 实测低饱和前沿（<40% · 已移出缺 H2 旗舰的 CL-bench）",
+                "next_note_en": "Verified 2026 H2 low-saturation frontier (<40%; stale CL-bench excluded)",
             }
         )
 
     return {
-        "title_zh": "老代 70% 退役 → 新代活源环境接棒",
-        "title_en": "Legacy ≥70% Retired → Live Next-Gen Environments",
+        "title_zh": "旧代 ≥70% 饱和基准 → 新代交互与前沿环境接棒",
+        "title_en": "Saturated ≥70% Benchmarks → Live Next-Gen Environments",
         "pairs": pairs,
     }
 
@@ -663,12 +712,14 @@ def _build_transmission_lanes(
         }
     )
 
-    # L2: Open-Source Diffusion (lagging 2-6 months; single consistent SciCode source — HLE/SciCode split cleanly)
-    scicode_eee = eee_by_id.get("eee_scicode") or {}
-    scicode_sota = scicode_eee.get("peak_sota")
-    scicode_slope = scicode_eee.get("slope_3m_pp")
-    if scicode_sota is None:
-        _, scicode_sota, scicode_slope = _sota_of("scientific_reasoning_eval", "SciCode")
+    # Open-Source Diffusion (lagging 2-6 months; uses active FrontierMath Erdős instead of archived Legacy SciCode)
+    extra_by_file = {
+        str(x.get("file") or ""): x
+        for x in (epoch_data.get("frontier_extra_benchmarks") or [])
+        if isinstance(x, Mapping)
+    }
+    erdos_l2 = extra_by_file.get("frontiermath_erdos.csv") or {}
+    erdos_sota = erdos_l2.get("peak_sota")
     l2_cards = [
         {
             "id": "robot_manipulation",
@@ -694,13 +745,13 @@ def _build_transmission_lanes(
         },
         {
             "id": "scientific_reasoning_open",
-            "title_zh": "科学计算编程（临线扩散）",
-            "title_en": "Scientific Computing (Pre-Saturation Diffusion)",
-            "benchmark_name": "SciCode",
-            "sota_pct": round(float(scicode_sota), 1) if scicode_sota is not None else None,
-            "gain_6m": round(float(scicode_slope), 1) if scicode_slope is not None else None,
-            "evidence_zh": "与主雷达同口径（Every Eval Ever），已进入 60%–70% 临线警戒带",
-            "evidence_en": "Unified Every Eval Ever score; now in 60%–70% pre-saturation warning band",
+            "title_zh": "前沿开放数学与科研评测",
+            "title_en": "Frontier Math & Research Evals",
+            "benchmark_name": "FrontierMath Erdős",
+            "sota_pct": round(float(erdos_sota), 1) if erdos_sota is not None else None,
+            "gain_6m": None,
+            "evidence_zh": "Epoch AI 公开开放数学难题，当前仍处于低饱和前沿区间",
+            "evidence_en": "Epoch AI open math problems remaining in the low-saturation frontier band",
         },
     ]
 
@@ -793,7 +844,7 @@ def _build_p1_benchmarks_block(
                     "frontier_points": _compact_frontier_points(b.get("frontier_points"), 16),
                 }
                 for b in (eee_data.get("benchmarks") or [])
-                if isinstance(b, Mapping)
+                if isinstance(b, Mapping) and str(b.get("id") or "") != "eee_cua_bench"
             ],
         }
 
@@ -1059,18 +1110,22 @@ def _build_generational_swimlanes(
     coding_next: list[dict[str, Any]] = []
     if isinstance(terminal_bench_data, Mapping) and terminal_bench_data.get("peak_sota") is not None:
         tb_single = float(terminal_bench_data.get("single_model_peak_sota") or terminal_bench_data["peak_sota"])
+        tb_single_ci = terminal_bench_data.get("single_model_ci95_half_width")
         tb_router = terminal_bench_data.get("router_peak_sota")
+        tb_router_ci = terminal_bench_data.get("router_ci95_half_width")
         tb_name = str(terminal_bench_data.get("display_name") or "Terminal-Bench")
         tb_dt = str(terminal_bench_data.get("latest_eval_date") or "")
+        s_ci_s = f" ± {float(tb_single_ci):.1f}%" if tb_single_ci is not None else ""
+        r_ci_s = f" ± {float(tb_router_ci):.1f}%" if tb_router_ci is not None else ""
         tb_tag_zh = (
-            f"临线 · 路由 {float(tb_router):.1f}% 已破 70%"
-            if (tb_router is not None and float(tb_router) >= 70.0)
-            else "临线警戒"
+            f"单模型{s_ci_s} · 路由 {float(tb_router):.1f}%{r_ci_s}"
+            if tb_router is not None
+            else f"单模型{s_ci_s} · 临饱和预警"
         )
         tb_tag_en = (
-            f"Warning · Router {float(tb_router):.1f}% >70%"
-            if (tb_router is not None and float(tb_router) >= 70.0)
-            else "Pre-Sat Warning"
+            f"Single{s_ci_s} · Router {float(tb_router):.1f}%{r_ci_s}"
+            if tb_router is not None
+            else f"Single{s_ci_s} · Near-Saturation"
         )
         coding_next.append(
             {
@@ -1116,12 +1171,12 @@ def _build_generational_swimlanes(
     if osw_v1.get("peak_sota") is not None:
         os_legacy.append(
             {
-                "name": "OSWorld v1",
+                "name": "OSWorld Verified",
                 "sota_pct": round(float(osw_v1["peak_sota"]), 1),
                 "sota_display": f"{float(osw_v1['peak_sota']):.1f}%",
                 "updated_date": str(osw_v1.get("latest_date") or osw_v1.get("latest_eval_date") or ""),
                 "status": "static_ceiling",
-                "tag_zh": "旧代见顶",
+                "tag_zh": "旧代饱和",
                 "tag_en": "v1 Saturated",
             }
         )
@@ -1136,22 +1191,8 @@ def _build_generational_swimlanes(
                 "sota_display": f"{osw2_s:.1f}%",
                 "updated_date": str(osworld_v2_data.get("latest_eval_date") or ""),
                 "band": _band_of(osw2_s),
-                "tag_zh": f"全量爬坡 · 部分分 {float(osw2_p):.1f}%" if osw2_p is not None else "全量爬坡",
-                "tag_en": f"Full climb · partial {float(osw2_p):.1f}%" if osw2_p is not None else "Full Climb",
-            }
-        )
-    cua = eee_by_id.get("eee_cua_bench")
-    if isinstance(cua, Mapping) and cua.get("peak_sota") is not None:
-        cua_s = float(cua["peak_sota"])
-        os_next.append(
-            {
-                "name": "CUA-Bench",
-                "sota_pct": round(cua_s, 1),
-                "sota_display": f"{cua_s:.1f}%",
-                "updated_date": str(cua.get("latest_date") or ""),
-                "band": _band_of(cua_s),
-                "tag_zh": "<40% 蓝海",
-                "tag_en": "<40% Blue Ocean",
+                "tag_zh": f"全量 108 题 · 部分分 {float(osw2_p):.1f}%" if osw2_p is not None else "全量爬坡",
+                "tag_en": f"108 tasks · partial {float(osw2_p):.1f}%" if osw2_p is not None else "Full Climb",
             }
         )
     if os_legacy and os_next:
@@ -1301,7 +1342,7 @@ def _build_generational_swimlanes(
                 "sota_display": f"{e_s:.1f}%",
                 "updated_date": str(erdos.get("latest_eval_date") or ""),
                 "band": _band_of(e_s),
-                "tag_zh": "开放难题蓝海",
+                "tag_zh": "开放数学前沿",
                 "tag_en": "Open Problems",
             }
         )
@@ -1328,7 +1369,7 @@ def _build_generational_swimlanes(
                 "sota_display": f"{cbg_s:.1f}%",
                 "updated_date": str(cbg.get("latest_date") or ""),
                 "band": _band_of(cbg_s),
-                "tag_zh": "二进制安全蓝海",
+                "tag_zh": "二进制安全前沿",
                 "tag_en": "Binary Security",
             }
         )
@@ -1461,8 +1502,8 @@ def _build_generational_compression(
         if pairs:
             out["tau_family"] = {
                 "family_id": "tau_family",
-                "title_zh": "τ-bench 代际与模态分化：已饱和常规流 vs 爬坡新窗口",
-                "title_en": "τ-bench Split: Saturated Core Flows vs. Emerging Windows",
+                "title_zh": "τ-bench 代际与模态分化：已饱和常规流 vs 爬坡新区间",
+                "title_en": "τ-bench Split: Saturated Core Flows vs. Climbing Domains",
                 "pairs": pairs,
                 "consistency_decay": decay,
             }
@@ -1522,40 +1563,40 @@ def _build_saturation_quadrants(
             a = ats_domains.get("agent_eval_env", 0)
             m = mkt_domains.get("agent_eval_env", 0)
             if a or m:
-                return (f"L0 环境/Agent {a} 岗 · L1 评测 {m} 项目", f"L0 {a} env/agent roles · L1 {m} eval projects")
+                return (f"行业招聘环境/Agent {a} 岗 · 专家市场评测 {m} 项目", f"{a} public env/agent roles · {m} marketplace eval projects")
         elif demand_key == "post_training":
             p = ats_domains.get("post_training_rlhf", 0)
             e = ats_domains.get("eval_benchmark", 0)
             if p or e:
-                return (f"L0 后训练/记忆 {p} 岗 · 评测研发 {e} 岗", f"L0 {p} post-training · {e} eval R&D roles")
+                return (f"行业招聘后训练/记忆 {p} 岗 · 评测研发 {e} 岗", f"{p} post-training · {e} eval R&D roles")
         elif demand_key == "safety_memory":
             s = ats_domains.get("safety_red_team", 0)
             p = ats_domains.get("post_training_rlhf", 0)
             if s or p:
-                return (f"L0 安全红队 {s} 岗 · 后训练/记忆 {p} 岗", f"L0 {s} red-team · {p} post-training roles")
+                return (f"行业招聘安全红队 {s} 岗 · 后训练/记忆 {p} 岗", f"{s} red-team · {p} post-training roles")
         elif demand_key == "legal":
             l_cnt = mkt_domains.get("legal_compliance", 0)
             if l_cnt:
-                return (f"L1 法律合规专家 {l_cnt} 个活跃项目", f"L1 {l_cnt} active legal compliance projects")
+                return (f"专家市场法律合规 {l_cnt} 个活跃项目", f"{l_cnt} active legal compliance projects")
         elif demand_key == "voice_banking":
             mm = mkt_domains.get("multimodal_creative", 0)
             fin = mkt_domains.get("finance_consulting", 0)
             if mm or fin:
-                return (f"L1 音视频 {mm} 项目 · 金融专家 {fin} 项目", f"L1 {mm} audio/MM · {fin} finance projects")
+                return (f"专家市场音视频 {mm} 项目 · 金融 {fin} 项目", f"{mm} audio/MM · {fin} finance projects")
         elif demand_key == "enterprise_work":
             fin = mkt_domains.get("finance_consulting", 0)
             law = mkt_domains.get("legal_compliance", 0)
             ops = mkt_domains.get("enterprise_ops", 0)
             if fin or law or ops:
-                return (f"L1 金融/法律/运营 {fin + law + ops} 个活跃项目", f"L1 {fin + law + ops} finance/legal/ops projects")
+                return (f"专家市场金融/法律/运营 {fin + law + ops} 个活跃项目", f"{fin + law + ops} finance/legal/ops projects")
         elif demand_key == "eval_bench":
             e = ats_domains.get("eval_benchmark", 0)
             if e:
-                return (f"L0 评测/基准研发 {e} 岗", f"L0 {e} eval/benchmark R&D roles")
+                return (f"行业招聘评测/基准研发 {e} 岗", f"{e} eval/benchmark R&D roles")
         elif demand_key == "coding_swe":
             c = mkt_domains.get("coding_swe_ml", 0)
             if c:
-                return (f"L1 代码/ML 专家 {c} 个活跃项目", f"L1 {c} coding/ML specialist projects")
+                return (f"专家市场代码/ML {c} 个活跃项目", f"{c} coding/ML specialist projects")
         return ("", "")
 
     def _add_pct_item(
@@ -1598,14 +1639,16 @@ def _build_saturation_quadrants(
         else:
             q = "near_saturated"
 
+        if edi_slope is not None:
+            durability_band = _slope_tier_band(edi_slope)
         dur_zh, dur_en = _durability_labels(durability_band)
         dem_zh, dem_en = _demand_pair(demand_key) if demand_key else ("", "")
 
         rr = retreat_reason
         if q == "near_saturated" and not rr:
             rr = "static_ceiling"
-        rr_zh = "污染退役" if rr == "contaminated_retired" else ("静态见顶" if rr == "static_ceiling" else "")
-        rr_en = "Contaminated" if rr == "contaminated_retired" else ("Static Ceiling" if rr == "static_ceiling" else "")
+        rr_zh = "污染退役" if rr == "contaminated_retired" else ("静态饱和" if rr == "static_ceiling" else "")
+        rr_en = "Deprecated (Contamination)" if rr == "contaminated_retired" else ("Saturated (Static)" if rr == "static_ceiling" else "")
 
         pct_items.append(
             {
@@ -1646,6 +1689,17 @@ def _build_saturation_quadrants(
         and terminal_bench_data.get("peak_sota") is not None
     )
     if has_live_tb:
+        tb_s = terminal_bench_data.get("single_model_peak_sota") or terminal_bench_data.get("peak_sota")
+        tb_s_ci = terminal_bench_data.get("single_model_ci95_half_width")
+        tb_r = terminal_bench_data.get("router_peak_sota")
+        tb_r_ci = terminal_bench_data.get("router_ci95_half_width")
+        tb_n_zh = str(terminal_bench_data.get("note_zh") or "")
+        tb_n_en = str(terminal_bench_data.get("note_en") or "")
+        if tb_s is not None and tb_r is not None:
+            s_part = f"{float(tb_s):.1f}% ± {float(tb_s_ci):.1f}%" if tb_s_ci is not None else f"{float(tb_s):.1f}%"
+            r_part = f"{float(tb_r):.1f}% ± {float(tb_r_ci):.1f}%" if tb_r_ci is not None else f"{float(tb_r):.1f}%"
+            tb_n_zh = f"单模型 {s_part} · 路由系统 {r_part}（已过 70%）" if float(tb_r) >= 70.0 else f"单模型 {s_part} · 路由系统 {r_part}"
+            tb_n_en = f"Single-model {s_part} · Router {r_part} (>70%)" if float(tb_r) >= 70.0 else f"Single-model {s_part} · Router {r_part}"
         _add_pct_item(
             item_id="terminal_bench_rolling",
             name=str(terminal_bench_data.get("display_name") or "Terminal-Bench"),
@@ -1653,15 +1707,15 @@ def _build_saturation_quadrants(
             source_label="Terminal-Bench / Harbor",
             track_zh="终端运维 Agent",
             track_en="Terminal Agent",
-            peak_sota=terminal_bench_data.get("single_model_peak_sota") or terminal_bench_data.get("peak_sota"),
+            peak_sota=tb_s,
             slope_3m_pp=terminal_bench_data.get("slope_3m_pp"),
             months_50_to_70=terminal_bench_data.get("months_50_to_70"),
             latest_date=terminal_bench_data.get("latest_eval_date"),
-            stderr_pct=terminal_bench_data.get("single_model_ci95_half_width"),
+            stderr_pct=tb_s_ci,
             cost_summary=terminal_bench_data.get("cost_summary"),
             demand_key="coding_swe",
-            note_zh=str(terminal_bench_data.get("note_zh") or ""),
-            note_en=str(terminal_bench_data.get("note_en") or ""),
+            note_zh=tb_n_zh,
+            note_en=tb_n_en,
         )
 
     has_live_osw2 = (
@@ -1725,11 +1779,25 @@ def _build_saturation_quadrants(
                 note_en=str(t.get("note_en") or ""),
             )
 
-    # 1. Every Eval Ever curated benchmarks (CC BY 4.0)
+    # 1. Every Eval Ever curated benchmarks (with accurate upstream attribution; CUA-bench Game excluded; SciCode -> Legacy)
     eee_demand_map = {
-        "eee_cua_bench": "agent_env",
         "eee_hlab_legal": "legal",
         "eee_finance_agent": "enterprise_work",
+    }
+    eee_source_map = {
+        "eee_hlab_legal": "Vals AI",
+        "eee_medcode": "Vals AI",
+        "eee_finance_agent": "Vals AI",
+        "eee_mmmu": "Vals AI",
+        "eee_terminal_bench_4": "Vals AI",
+        "eee_osworld_verified": "OSWorld",
+        "eee_hle": "CAIS / Every Eval Ever",
+        "eee_browsecomp": "Every Eval Ever",
+        "eee_gpqa_diamond": "Every Eval Ever",
+        "eee_scicode": "SciCode (Legacy)",
+    }
+    eee_track_override = {
+        "eee_hlab_legal": ("执业法律推理", "Legal Reasoning & Practice"),
     }
     extra_by_file = {
         str(x.get("file") or ""): x
@@ -1741,12 +1809,40 @@ def _build_saturation_quadrants(
             if not isinstance(b, Mapping):
                 continue
             bid = str(b.get("id") or "")
+            # Never surface CUA-bench Game (19.2% video-game benchmark) as Desktop CUA
+            if bid == "eee_cua_bench":
+                continue
             # Supersede stale EEE Terminal-Bench 4.0 when rolling first-party Terminal-Bench is active
             if bid == "eee_terminal_bench_4" and has_live_tb:
                 continue
+            # Demote archived Legacy SciCode out of active 60%–70% near-saturation watch
+            if bid == "eee_scicode" or b.get("is_legacy"):
+                if b.get("peak_sota") is not None:
+                    stale_pending_items.append(
+                        {
+                            "id": bid,
+                            "name": str(b.get("name") or "SciCode"),
+                            "source_id": "every_eval_ever",
+                            "source_label": "SciCode (Legacy)",
+                            "track_zh": str(b.get("track_zh") or "科学计算编程"),
+                            "track_en": str(b.get("track_en") or "Scientific Coding"),
+                            "peak_sota": round(float(b["peak_sota"]), 2),
+                            "latest_date": b.get("latest_date"),
+                            "edi_slope": None,
+                            "status_tag_zh": "原榜停更 · Legacy",
+                            "status_tag_en": "Upstream Archived · Legacy",
+                            "note_zh": "原官网已停更并标注 Legacy，已移出临饱和活跃预警区",
+                            "note_en": "Upstream leaderboard archived as Legacy; excluded from active near-saturation watch",
+                        }
+                    )
+                continue
             peak_val = b.get("peak_sota")
             latest_d = b.get("latest_date")
-            src_label = "Every Eval Ever"
+            src_label = str(b.get("source_label") or eee_source_map.get(bid) or "Every Eval Ever")
+            t_zh = str(b.get("track_zh") or "")
+            t_en = str(b.get("track_en") or "")
+            if bid in eee_track_override:
+                t_zh, t_en = eee_track_override[bid]
             if bid == "eee_gpqa_diamond" and isinstance(extra_by_file.get("gpqa_diamond.csv"), Mapping):
                 ep_gpqa = extra_by_file["gpqa_diamond.csv"]
                 if ep_gpqa.get("peak_sota") is not None and float(ep_gpqa["peak_sota"]) > float(peak_val or 0.0):
@@ -1758,8 +1854,8 @@ def _build_saturation_quadrants(
                 name=str(b.get("name") or ""),
                 source_id="every_eval_ever",
                 source_label=src_label,
-                track_zh=str(b.get("track_zh") or ""),
-                track_en=str(b.get("track_en") or ""),
+                track_zh=t_zh,
+                track_en=t_en,
                 peak_sota=peak_val,
                 slope_3m_pp=b.get("slope_3m_pp"),
                 months_50_to_70=b.get("months_50_to_70"),
@@ -1767,7 +1863,7 @@ def _build_saturation_quadrants(
                 demand_key=eee_demand_map.get(bid, ""),
             )
 
-    # 2. Epoch AI frontier environments, FrontierMath Erdős (<40% true blue ocean) & CL-bench demotion
+    # 2. Epoch AI frontier environments, FrontierMath Erdős (<40% frontier) & CL-bench demotion
     erdos = extra_by_file.get("frontiermath_erdos.csv")
     if isinstance(erdos, Mapping) and erdos.get("peak_sota") is not None:
         _add_pct_item(
@@ -1781,7 +1877,7 @@ def _build_saturation_quadrants(
             latest_date=erdos.get("latest_eval_date"),
             stderr_pct=erdos.get("peak_stderr"),
             demand_key="eval_bench",
-            note_zh="Epoch 自建开放难题真蓝海",
+            note_zh="Epoch 自建开放数学前沿",
             note_en="Epoch-authored open math frontier",
         )
 
@@ -1801,7 +1897,7 @@ def _build_saturation_quadrants(
             item_id=spec["id"],
             name=spec["name"],
             source_id="epoch_ai",
-            source_label="Epoch AI",
+            source_label=str(spec.get("source_label") or "Epoch AI"),
             track_zh=spec["track_zh"],
             track_en=spec["track_en"],
             peak_sota=ep.get("peak_sota"),
@@ -1810,10 +1906,12 @@ def _build_saturation_quadrants(
             latest_date=ep.get("latest_eval_date"),
             edi=ep.get("edi"),
             edi_slope=ep.get("edi_slope"),
-            durability_band=ep.get("durability_band"),
+            durability_band=_slope_tier_band(ep.get("edi_slope")),
             stderr_pct=ep.get("peak_stderr"),
             cost_summary=ep.get("cost_summary"),
             demand_key=spec["demand_key"],
+            note_zh=str(spec.get("note_zh") or ""),
+            note_en=str(spec.get("note_en") or ""),
         )
 
     # Demote CL-bench / CL-bench Life (stalled on Spring/Summer models, missing 2026 H2 flagships)
@@ -1834,8 +1932,8 @@ def _build_saturation_quadrants(
                 "edi_slope": ep.get("edi_slope"),
                 "status_tag_zh": "缺 2026 H2 旗舰·待复测",
                 "status_tag_en": "Missing 2026 H2 Flagships · Pending Retest",
-                "note_zh": f"最新仅测至 {ep.get('latest_eval_date') or '2026 春夏'} 旧模型，已移出核心 <40% 押注",
-                "note_en": f"Last scored {ep.get('latest_eval_date') or 'Spring 2026'} (no H2 flagships); removed from core <40% bets",
+                "note_zh": f"最新仅测至 {ep.get('latest_eval_date') or '2026 春夏'} 旧模型，已移出低饱和前沿区间",
+                "note_en": f"Last scored {ep.get('latest_eval_date') or 'Spring 2026'} (no H2 flagships); excluded from low-saturation frontier",
             }
         )
 
@@ -1926,8 +2024,8 @@ def _build_saturation_quadrants(
                 "benchmark_lifecycle": "rolling_live",
                 "lifecycle_zh": "滚动活基准",
                 "lifecycle_en": "Rolling Live",
-                "note_zh": f"月度换题主动加难（{rel_id}），不归入静态撤退池",
-                "note_en": f"Monthly question refresh ({rel_id}); excluded from static retreat",
+                "note_zh": f"月度换题主动加难（{rel_id}），不归入静态已饱和区间",
+                "note_en": f"Monthly question refresh ({rel_id}); excluded from static saturated pool",
             }
         )
         for s in livebench_data.get("suites") or []:
@@ -2195,6 +2293,17 @@ def build_halflife_snapshot(
     else:
         src_attr = "Epoch AI (CC BY 4.0) & SWE-bench Public Leaderboard"
 
+    # Enrich cohorts with interquartile range (IQR) when values_50_to_70 are present
+    enriched_cohorts: list[dict[str, Any]] = []
+    for raw_c in epoch.get("cohorts") or []:
+        c = dict(raw_c) if isinstance(raw_c, Mapping) else {}
+        vals = [float(v) for v in (c.get("values_50_to_70") or []) if isinstance(v, (int, float))]
+        if len(vals) >= 4 and c.get("q1_months_50_to_70") is None:
+            qs = statistics.quantiles(sorted(vals), n=4, method="inclusive")
+            c["q1_months_50_to_70"] = round(qs[0], 1)
+            c["q3_months_50_to_70"] = round(qs[2], 1)
+        enriched_cohorts.append(c)
+
     benchmark_block = {
         "status": epoch.get("status", "unavailable"),
         "is_stale_fallback": bool(epoch.get("is_stale_fallback", False)),
@@ -2211,7 +2320,7 @@ def build_halflife_snapshot(
         "noise_filtered_crossings": list(epoch.get("noise_filtered_crossings") or []),
         "frontier_eci_latest": epoch.get("frontier_eci_latest"),
         "pre_2019_excluded": list(epoch.get("pre_2019_excluded") or []),
-        "cohorts": list(epoch.get("cohorts") or []),
+        "cohorts": enriched_cohorts,
         "headline_metrics": dict(epoch.get("headline_metrics") or {}),
         "representative_curves": rep_curves,
         "frontier_extra_benchmarks": list(epoch.get("frontier_extra_benchmarks") or []),
@@ -2257,7 +2366,12 @@ def build_halflife_snapshot(
         kernelbench_data=kernelbench_data,
         cybergym_data=cybergym_data,
     )
-    slope_sota_quadrant = _build_slope_sota_quadrant(epoch, osworld_v2_data=osworld_v2_data)
+    slope_sota_quadrant = _build_slope_sota_quadrant(
+        epoch,
+        osworld_v2_data=osworld_v2_data,
+        terminal_bench_data=terminal_bench_data,
+        eee_data=eee_data,
+    )
     saturation_quadrants = _build_saturation_quadrants(
         epoch_data=epoch,
         swebench_data=swebench,
@@ -2298,8 +2412,8 @@ def build_halflife_snapshot(
         "transmission_lanes": transmission_lanes,
     }
 
-    # Hard Constraint #1: guarantee external snapshot contains zero forbidden company/platform/NC names
-    assert_payload_sanitized(snapshot, context="halflife_snapshot.json")
+    # Hard Constraint: guarantee external snapshot contains zero forbidden company/platform/NC/internal planning terms
+    assert_payload_external_clean(snapshot, context="halflife_snapshot.json")
     return snapshot
 
 
@@ -2324,7 +2438,7 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
         "> **绝对脱敏与严谨措辞红线**：以下均为公开评测基准曲线与匿名聚合需求侧信号。"
         "写入周刊正文时，严禁出现任何具体公司或同业平台名称，一律使用"
         "「20 家前沿 AI 实验室与数据机构公开招聘板」「海外公开专家标注平台」等聚合口径；"
-        "严禁将公开评测饱和时长表述为直接测出了私有 NDA 商业售卖窗口，亦严禁引用禁商用源。",
+        "严禁将公开评测饱和时长过度推断为专有任务复杂度，亦严禁使用内部排期话术或引用受限非商用源。",
         "",
     ]
 
@@ -2428,7 +2542,7 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
     tau_comp = gen_comp.get("tau_family") or {}
     q_counts = quads.get("counts") or {}
     if tau_comp.get("pairs") or q_counts.get("total_pct_benchmarks"):
-        lines.append("### 6.6 前沿基准进退分区（<40% 押注 / 40%–60% 爬坡 / 60%–70% 临线警戒 / ≥70% 撤退）")
+        lines.append("### 6.6 前沿基准饱和分区（<40% 低饱和前沿 / 40%–60% 中段爬坡带 / 60%–70% 临饱和预警 / ≥70% 已饱和区间）")
         lines.append("")
         for pair in tau_comp.get("pairs") or []:
             s3 = pair.get("next_slope_3m_pp")
@@ -2441,32 +2555,32 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
         retail_decay = (tau_comp.get("consistency_decay") or {}).get("tau2_retail") or {}
         if retail_decay.get("best_pass_1") is not None and retail_decay.get("best_pass_4") is not None:
             lines.append(
-                f"- **τ²-bench 一致性衰减（防误撤）**：Retail 域单次 pass^1 {retail_decay['best_pass_1']}% "
+                f"- **τ²-bench 一致性衰减（防误判）**：Retail 域单次 pass^1 {retail_decay['best_pass_1']}% "
                 f"→ 连续 pass^4 跌至 **{retail_decay['best_pass_4']}%**（-{retail_decay['best_drop_pp']}pp），单次过 70% 不等于生产可部署"
             )
         low_list = quads.get("low_saturation") or []
         if low_list:
             low_str = "、".join(f"{x['name']} {x['peak_sota']}%" for x in low_list[:6])
-            lines.append(f"- **优先押注（<40%）**：{low_str}")
+            lines.append(f"- **低饱和前沿（<40%）**：{low_str}")
         climb_list = quads.get("climbing") or []
         if climb_list:
             climb_str = "、".join(f"{x['name']} {x['peak_sota']}%" for x in climb_list[:6])
-            lines.append(f"- **可切入爬坡（40%–60%）**：{climb_str}")
+            lines.append(f"- **中段爬坡带（40%–60%）**：{climb_str}")
         warn_list = quads.get("warning") or []
         if warn_list:
             warn_str = "、".join(f"{x['name']} {x['peak_sota']}%" for x in warn_list[:6])
-            lines.append(f"- **临线撤退警戒（60%–70%，只收尾不新立项）**：{warn_str}")
+            lines.append(f"- **临饱和预警（60%–70%）**：{warn_str}")
         rolling_list = quads.get("rolling_live") or []
         if rolling_list:
             roll_str = "、".join(f"{x['name']} {x['peak_sota']}%" for x in rolling_list)
-            lines.append(f"- **滚动活基准（月度换题，移出静态撤退池）**：{roll_str}")
+            lines.append(f"- **滚动活基准（月度换题，独立于静态饱和区间）**：{roll_str}")
         stale_list = quads.get("stale_pending_retest") or []
         if stale_list:
             stale_str = "、".join(
                 f"{x['name']} {x['peak_sota']}%（{x.get('status_tag_zh', '缺 2026 H2 旗舰·待复测')}）"
                 for x in stale_list
             )
-            lines.append(f"- **降级待复测（已移出核心 <40% 押注）**：{stale_str}")
+            lines.append(f"- **待复测 / Legacy 归档基准**：{stale_str}")
         swim_lanes = (snapshot.get("generational_swimlanes") or {}).get("lanes") or []
         if swim_lanes:
             lines.append("- **核心赛道代际接棒谱系（旧代 ≥70% 退役 → 新代活源）**：")

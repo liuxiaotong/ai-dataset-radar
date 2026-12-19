@@ -526,9 +526,10 @@ def test_p3_full_snapshot_swimlanes_blue_ocean_and_clbench_demotion() -> None:
     retreat_names = {x["name"] for x in quads["near_saturated"]}
     stale_names = {x["name"] for x in quads["stale_pending_retest"]}
 
-    # True 2026 H2 <40% blue oceans included
-    assert {"CUA-Bench", "CyberBinGym", "KernelBench (Roofline)", "FrontierMath Erdős"}.issubset(low_names)
-    # CL-bench / CL-bench Life REMOVED from core <40% bets and downgraded to stale_pending_retest
+    # True 2026 H2 <40% frontiers included; CUA-bench Game (19.2%) strictly excluded
+    assert {"CyberBinGym", "KernelBench (Roofline)", "FrontierMath Erdős"}.issubset(low_names)
+    assert "CUA-Bench" not in low_names
+    # CL-bench / CL-bench Life REMOVED from core <40% frontier and downgraded to stale_pending_retest
     assert "CL-bench" not in low_names and "CL-bench Life" not in low_names
     assert {"CL-bench", "CL-bench Life"} == stale_names
     # OSWorld-V2 v2.1 (44.4%), τ-Voice v2 Banking (40.7%), ExploitGym (54.8%), τ³-Banking single-model (55.2%) in climbing
@@ -537,10 +538,10 @@ def test_p3_full_snapshot_swimlanes_blue_ocean_and_clbench_demotion() -> None:
     # Terminal-Bench 4.1 in warning (superseding stale EEE Terminal-Bench 4.0)
     assert "Terminal-Bench 4.1" in warn_names
     assert "Terminal-Bench 4.0" not in retreat_names
-    # Saturated anchors in retreat
+    # Saturated anchors in saturated pool
     assert {"SWE-bench Verified", "SWE-rebench V2", "AndroidWorld", "MCPMark Verified"}.issubset(retreat_names)
 
-    # All 4 generational swimlanes populated cleanly
+    # All 4 generational swimlanes populated cleanly (no CUA-Bench in Lane 02)
     lanes = {ln["id"]: ln for ln in snap["generational_swimlanes"]["lanes"]}
     assert list(lanes.keys()) == [
         "coding_terminal",
@@ -548,6 +549,9 @@ def test_p3_full_snapshot_swimlanes_blue_ocean_and_clbench_demotion() -> None:
         "enterprise_voice_tool",
         "math_systems_security",
     ]
+    os_next_names = {x["name"] for x in lanes["os_cua"]["next_gen"]}
+    assert "CUA-Bench" not in os_next_names
+    assert "OSWorld-V2 v2.1" in os_next_names
 
     prompt_md = format_halflife_prompt_section(snap)
     assert "缺 2026 H2 旗舰·待复测" in prompt_md

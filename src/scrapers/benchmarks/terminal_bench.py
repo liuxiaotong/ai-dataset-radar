@@ -215,19 +215,31 @@ def parse_terminal_bench_payload(
             "peak_sota_cost_usd": best_single["cost_usd"] if best_single else None,
         }
 
-    # Explicit bilingual single-model vs. router callout
+    # Explicit bilingual single-model vs. router callout (including ±95% CI when available)
+    single_ci = best_single["ci95_half_width"] if best_single else None
+    router_ci = best_router["ci95_half_width"] if best_router else None
+    s_txt = (
+        f"{single_peak:.1f}% ± {float(single_ci):.1f}%"
+        if (single_peak is not None and single_ci is not None)
+        else (f"{single_peak:.1f}%" if single_peak is not None else "")
+    )
+    r_txt = (
+        f"{router_peak:.1f}% ± {float(router_ci):.1f}%"
+        if (router_peak is not None and router_ci is not None)
+        else (f"{router_peak:.1f}%" if router_peak is not None else "")
+    )
     note_zh = ""
     note_en = ""
     if single_peak is not None and router_peak is not None:
         if router_peak >= 70.0:
-            note_zh = f"单模型 {single_peak:.1f}% vs 路由系统已破 70%（{router_peak:.1f}%）"
-            note_en = f"Single-model {single_peak:.1f}% vs. Router >70% ({router_peak:.1f}%)"
+            note_zh = f"单模型 {s_txt} · 路由系统 {r_txt}（已过 70%）"
+            note_en = f"Single-model {s_txt} · Router {r_txt} (>70%)"
         else:
-            note_zh = f"单模型 {single_peak:.1f}% · 路由系统 {router_peak:.1f}%"
-            note_en = f"Single-model {single_peak:.1f}% · Router {router_peak:.1f}%"
+            note_zh = f"单模型 {s_txt} · 路由系统 {r_txt}"
+            note_en = f"Single-model {s_txt} · Router {r_txt}"
     elif single_peak is not None:
-        note_zh = f"单模型最高 {single_peak:.1f}%（滚动最新版）"
-        note_en = f"Single-model SOTA {single_peak:.1f}% (rolling latest)"
+        note_zh = f"单模型最高 {s_txt}（滚动最新版）"
+        note_en = f"Single-model SOTA {s_txt} (rolling latest)"
 
     latest_date_candidates = [d for d in (lb_updated, max(all_eval_dates) if all_eval_dates else None) if d]
     latest_eval_date = max(latest_date_candidates) if latest_date_candidates else as_of

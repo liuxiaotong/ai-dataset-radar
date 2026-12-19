@@ -60,6 +60,7 @@ def test_eee_builds_model_release_dates_and_sanitized_curated_benchmarks() -> No
     ]
     evals_view_rows = [
         {"evaluation_id": "vals-ai%2Fcua-bench", "canonical_display_name": "CUA-Bench", "primary_category": "multimodal", "is_slice": False, "scored_models_count": 9, "top_score": 0.1917, "saturation": {"index": 0.12}},
+        {"evaluation_id": "vals-ai%2Fhlab", "canonical_display_name": "HLAB Legal", "primary_category": "legal", "is_slice": False, "scored_models_count": 30, "top_score": 0.2792, "saturation": {"index": 0.18}},
         {"evaluation_id": "vals-ai%2Ffinance-agent", "canonical_display_name": "Finance Agent", "primary_category": "knowledge", "is_slice": False, "scored_models_count": 86, "top_score": 0.6947, "saturation": {"index": 0.45}},
         {"evaluation_id": "artificial-analysis-llms%2Fhle", "canonical_display_name": "HLE", "primary_category": "knowledge", "is_slice": False, "scored_models_count": 534, "top_score": 0.7428, "saturation": {"index": 0.55}},
         {"evaluation_id": "artificial-analysis-llms%2Fgpqa", "canonical_display_name": "GPQA", "primary_category": "natural_sciences", "is_slice": False, "scored_models_count": 508, "top_score": 0.963, "saturation": {"index": 0.97}},
@@ -75,8 +76,10 @@ def test_eee_builds_model_release_dates_and_sanitized_curated_benchmarks() -> No
         {"evaluation_id": "artificial-analysis-llms%2Fhle", "model_key": "google/gemini-4-neon", "model_id": "google/gemini-4-neon", "score": 0.99, "score_canonical": 0.99, "lower_is_better": False, "is_slice": False, "is_headline": False, "evaluation_timestamp": "2026-12-01", "collection_id": "aa"},
         # Forbidden BenchLM collection row must be ignored
         {"evaluation_id": "artificial-analysis-llms%2Fhle", "model_key": "google/gemini-4-neon", "model_id": "google/gemini-4-neon", "score": 0.99, "score_canonical": 0.99, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-12-01", "collection_id": "benchlm_nc"},
-        # CUA-Bench (<40% low saturation)
+        # CUA-Bench (video-game benchmark: MUST be excluded from curated list)
         {"evaluation_id": "vals-ai%2Fcua-bench", "model_key": "openai/gpt-5", "model_id": "openai/gpt-5", "score": 0.1917, "score_canonical": 0.1917, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-08-01", "collection_id": "vals"},
+        # HLAB Legal (<40% low saturation, attributed to Vals AI)
+        {"evaluation_id": "vals-ai%2Fhlab", "model_key": "openai/gpt-5", "model_id": "openai/gpt-5", "score": 0.2792, "score_canonical": 0.2792, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-08-01", "collection_id": "vals"},
         # GPQA (>=70% near_saturated)
         {"evaluation_id": "artificial-analysis-llms%2Fgpqa", "model_key": "openai/gpt-5", "model_id": "openai/gpt-5", "score": 0.963, "score_canonical": 0.963, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-07-05", "collection_id": "aa"},
     ]
@@ -98,9 +101,12 @@ def test_eee_builds_model_release_dates_and_sanitized_curated_benchmarks() -> No
     assert lookup_model_release_date("claude-fable-5.2-max-effort", release_map) == "2026-11-09"
 
     by_id = {b["id"]: b for b in summary["benchmarks"]}
-    assert by_id["eee_cua_bench"]["quadrant"] == "low_saturation"
-    assert by_id["eee_cua_bench"]["peak_sota"] == pytest.approx(19.17, abs=0.05)
+    assert "eee_cua_bench" not in by_id, "CUA-bench Game must never be curated as Desktop CUA"
+    assert by_id["eee_hlab_legal"]["quadrant"] == "low_saturation"
+    assert by_id["eee_hlab_legal"]["peak_sota"] == pytest.approx(27.92, abs=0.05)
+    assert by_id["eee_hlab_legal"]["source_label"] == "Vals AI"
     assert by_id["eee_finance_agent"]["quadrant"] == "warning"
+    assert by_id["eee_finance_agent"]["source_label"] == "Vals AI"
     assert by_id["eee_finance_agent"]["peak_sota"] == pytest.approx(69.47, abs=0.05)
     assert by_id["eee_hle"]["quadrant"] == "near_saturated"
     assert by_id["eee_hle"]["peak_sota"] == pytest.approx(74.28, abs=0.05)
@@ -119,10 +125,10 @@ async def test_eee_scraper_graceful_fallback_on_network_error(tmp_path: Path) ->
         [{"model_key": "m1", "model_id": "m1", "display_name": "M1", "release_date": "2026-06-01"}]
     )
     evals_b = _to_parquet_bytes(
-        [{"evaluation_id": "vals-ai%2Fcua-bench", "canonical_display_name": "CUA-Bench", "primary_category": "multimodal", "is_slice": False, "scored_models_count": 5, "top_score": 0.2, "saturation": None}]
+        [{"evaluation_id": "vals-ai%2Fhlab", "canonical_display_name": "HLAB Legal", "primary_category": "legal", "is_slice": False, "scored_models_count": 5, "top_score": 0.279, "saturation": None}]
     )
     results_b = _to_parquet_bytes(
-        [{"evaluation_id": "vals-ai%2Fcua-bench", "model_key": "m1", "model_id": "m1", "score": 0.2, "score_canonical": 0.2, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-06-02", "collection_id": "vals"}]
+        [{"evaluation_id": "vals-ai%2Fhlab", "model_key": "m1", "model_id": "m1", "score": 0.279, "score_canonical": 0.279, "lower_is_better": False, "is_slice": False, "is_headline": True, "evaluation_timestamp": "2026-06-02", "collection_id": "vals"}]
     )
 
     async def fake_get(url: str, **kw):
@@ -513,7 +519,7 @@ def test_unified_p1_snapshot_quadrants_never_mix_elo_and_stay_sanitized() -> Non
     eee_summary, _ = parse_eee_rows(
         models_rows=[{"model_key": "m1", "model_id": "m1", "display_name": "M1", "release_date": "2026-08-01"}],
         evals_view_rows=[
-            {"evaluation_id": "vals-ai%2Fcua-bench", "canonical_display_name": "CUA-Bench", "primary_category": "multimodal", "is_slice": False, "scored_models_count": 9, "top_score": 0.1917},
+            {"evaluation_id": "vals-ai%2Fhlab", "canonical_display_name": "HLAB Legal", "primary_category": "legal", "is_slice": False, "scored_models_count": 30, "top_score": 0.2792},
             {"evaluation_id": "vals-ai%2Ffinance-agent", "canonical_display_name": "Finance Agent", "primary_category": "knowledge", "is_slice": False, "scored_models_count": 86, "top_score": 0.6947},
             {"evaluation_id": "artificial-analysis-llms%2Fgpqa", "canonical_display_name": "GPQA", "primary_category": "natural_sciences", "is_slice": False, "scored_models_count": 500, "top_score": 0.963},
         ],
@@ -622,7 +628,7 @@ def test_unified_p1_snapshot_quadrants_never_mix_elo_and_stay_sanitized() -> Non
     assert quads["arena_corroboration"]["mix_into_pct_saturation"] is False
 
     prompt_md = format_halflife_prompt_section(snap)
-    assert "6.6 前沿基准进退分区" in prompt_md
+    assert "6.6 前沿基准饱和分区" in prompt_md
     assert "60%–70%" in prompt_md
     assert "pass^4" in prompt_md
     assert "滚动活基准" in prompt_md
