@@ -159,12 +159,9 @@ def parse_arc_prize_data(
                 "peak_sota": traj["peak_sota"],
                 "peak_date": traj["peak_date"],
                 "cross_50_date": traj["cross_50_date"],
-                "cross_80_date": traj["cross_80_date"],
-                "cross_85_date": traj["cross_85_date"],
-                "days_50_to_80": traj["days_50_to_80"],
-                "months_50_to_80": traj["months_50_to_80"],
-                "days_50_to_85": traj["days_50_to_85"],
-                "months_50_to_85": traj["months_50_to_85"],
+                "cross_70_date": traj["cross_70_date"],
+                "days_50_to_70": traj["days_50_to_70"],
+                "months_50_to_70": traj["months_50_to_70"],
                 "sota_3m_ago": traj["sota_3m_ago"],
                 "slope_3m_pp": traj["slope_3m"],
                 "quadrant": classify_saturation_quadrant(traj["peak_sota"]),
@@ -173,9 +170,9 @@ def parse_arc_prize_data(
         )
 
     by_gen = {g["generation"]: g for g in generations}
-    v1_d = by_gen.get("v1", {}).get("days_50_to_80")
-    v2_d = by_gen.get("v2", {}).get("days_50_to_80")
-    v3_d = by_gen.get("v3", {}).get("days_50_to_80")
+    v1_d = by_gen.get("v1", {}).get("days_50_to_70")
+    v2_d = by_gen.get("v2", {}).get("days_50_to_70")
+    v3_d = by_gen.get("v3", {}).get("days_50_to_70")
 
     v1_to_v2_pct = round((1.0 - v2_d / v1_d) * 100.0, 1) if (v1_d and v2_d and v1_d > 0) else None
     v1_to_v3_pct = round((1.0 - v3_d / v1_d) * 100.0, 1) if (v1_d and v3_d and v1_d > 0) else None
@@ -198,16 +195,14 @@ def parse_arc_prize_data(
         "excluded_human_total": excluded_human_total,
         "generations": generations,
         "generational_summary": {
-            "metric_window": "50_to_80",
-            "v1_days_50_to_80": v1_d,
-            "v2_days_50_to_80": v2_d,
-            "v3_days_50_to_80": v3_d,
-            "v1_months_50_to_80": by_gen.get("v1", {}).get("months_50_to_80"),
-            "v2_months_50_to_80": by_gen.get("v2", {}).get("months_50_to_80"),
-            "v3_months_50_to_80": by_gen.get("v3", {}).get("months_50_to_80"),
-            "v1_days_50_to_85": by_gen.get("v1", {}).get("days_50_to_85"),
-            "v2_days_50_to_85": by_gen.get("v2", {}).get("days_50_to_85"),
-            "v3_days_50_to_85": by_gen.get("v3", {}).get("days_50_to_85"),
+            "metric_window": "50_to_70",
+            "saturation_threshold_pct": 70.0,
+            "v1_days_50_to_70": v1_d,
+            "v2_days_50_to_70": v2_d,
+            "v3_days_50_to_70": v3_d,
+            "v1_months_50_to_70": by_gen.get("v1", {}).get("months_50_to_70"),
+            "v2_months_50_to_70": by_gen.get("v2", {}).get("months_50_to_70"),
+            "v3_months_50_to_70": by_gen.get("v3", {}).get("months_50_to_70"),
             "v1_to_v2_compression_pct": v1_to_v2_pct,
             "v1_to_v3_compression_pct": v1_to_v3_pct,
             "v3_slope_3m_pp": by_gen.get("v3", {}).get("slope_3m_pp"),

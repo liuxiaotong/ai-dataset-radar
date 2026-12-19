@@ -93,18 +93,19 @@ def test_insights_prompt_new_halflife_section_is_strictly_sanitized() -> None:
             "cohort_eligible_benchmarks": 47,
             "cohort_definition": "strict_release_year",
             "cohorts": [
-                {"era": "2019-2022", "label_zh": "2019–2022", "label_en": "2019–2022", "total_benchmarks": 7, "reached_85_count": 6, "n_50_to_85": 6, "median_months_50_to_85": 21.75},
-                {"era": "2025-2026", "label_zh": "2025–2026", "label_en": "2025–2026", "total_benchmarks": 33, "reached_85_count": 16, "n_50_to_85": 15, "median_months_50_to_85": 4.1},
+                {"era": "2019-2022", "label_zh": "2019–2022", "label_en": "2019–2022", "total_benchmarks": 7, "reached_70_count": 6, "n_50_to_70": 5, "median_months_50_to_70": 5.7},
+                {"era": "2025-2026", "label_zh": "2025–2026", "label_en": "2025–2026", "total_benchmarks": 33, "reached_70_count": 20, "n_50_to_70": 17, "median_months_50_to_70": 4.1},
             ],
             "headline_metrics": {
+                "saturation_threshold_pct": 70.0,
                 "baseline_era": "2019-2022",
-                "baseline_median_months_50_to_85": 21.75,
+                "baseline_median_months_50_to_70": 5.7,
                 "latest_era": "2025-2026",
-                "latest_median_months_50_to_85": 4.1,
-                "compression_pct": 81.1,
+                "latest_median_months_50_to_70": 4.1,
+                "compression_pct": 28.1,
             },
             "newly_saturated": [
-                {"name": "CritPt v2", "release_date": "2026-10-22", "peak_sota": 86.3, "months_50_to_85": 4.0}
+                {"name": "MirrorCode", "release_date": "2026-06-26", "peak_sota": 98.9, "months_50_to_70": 0.4}
             ],
             "unsaturated_rising": [
                 {"name": "Remote Labor Index", "release_date": "2025-10-29", "peak_sota": 41.2, "gain_6m": 35.0, "latest_eval_date": "2026-11-18"}
@@ -173,7 +174,7 @@ def test_insights_verifier_blocks_company_leaks_and_commercial_window_overclaims
 
 ### 1.5 本周半衰期与先行预警
 
-- **[L3 饱和预警] 基准逼近 85% 饱和线**：2025–2026 年基准 50%→85% 饱和中位时长为 4.1 个月。
+- **[L3 饱和预警] 基准突破 70% 饱和线**：2025–2026 年基准 50%→70% 饱和中位时长为 4.1 个月。
 - **[L0 先行预警] 公开需求侧信号**：20 家前沿 AI 实验室与数据机构公开招聘板与海外公开专家标注平台显示真实环境与高壁垒专家需求走强。
 
 ### 3.1 数据需求信号
@@ -194,7 +195,7 @@ def test_insights_verifier_blocks_company_leaks_and_commercial_window_overclaims
 
     # 2. Overclaim internal 1-month commercial selling window -> MUST fail
     overclaim_draft = clean_draft.replace(
-        "2025–2026 年基准 50%→85% 饱和中位时长为 4.1 个月。",
+        "2025–2026 年基准 50%→70% 饱和中位时长为 4.1 个月。",
         "公开评测数据直接测出了 1 个月商业售卖窗口。",
     )
     v_over = verify_insights_text(overclaim_draft, report)

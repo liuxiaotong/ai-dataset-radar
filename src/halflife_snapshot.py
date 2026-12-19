@@ -24,19 +24,20 @@ from typing import Any, Mapping, Optional
 
 from halflife_sanitizer import assert_payload_sanitized
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
+SATURATION_THRESHOLD_PCT = 70.0
 
 SCOPE_NOTE = {
     "zh": (
         "基于 7 大纯公开评测源（Epoch AI、SWE-bench 与 5 个零反爬前沿静态基准源）及匿名聚合需求侧公开信号"
-        "（零新增密钥、排除禁商用源）；评测饱和时长衡量公开基准达到 80%/85% SOTA 的能力压缩速度，"
+        "（零新增密钥、排除禁商用源）；全口径统一以 70% SOTA 为饱和警戒线，评测饱和时长衡量公开基准达到 70% SOTA 的能力压缩速度，"
         "不等同于私有 NDA 商业售卖窗口，Elo 人类偏好榜仅作旁证不与百分比饱和度混算。"
     ),
     "en": (
         "Based strictly on 7 public benchmark sources (Epoch AI, SWE-bench, and 5 pure-static frontier feeds) "
         "and anonymized public demand-side aggregates (zero added API keys; non-commercial sources excluded). "
-        "Saturation duration tracks how fast public benchmarks reach 80%/85% SOTA—not private NDA selling "
-        "windows—and Elo human-preference arenas are kept separate from percentage saturation metrics."
+        "All panels use a unified 70% SOTA saturation threshold to measure public benchmark capability compression—"
+        "not private NDA selling windows—and Elo human-preference arenas are kept separate from percentage saturation metrics."
     ),
 }
 
@@ -212,7 +213,7 @@ def _build_transmission_lanes(
         },
     ]
 
-    # L3: Saturation & Fade (benchmarks >=85% or stalled + open-source fade)
+    # L3: Saturation & Fade (benchmarks >=70% or stalled + open-source fade)
     swe_peak = swebench_data.get("peak_sota") if swebench_data.get("status") == "ok" else 79.2
     swe_last = swebench_data.get("last_submission_date") or "2026-02-26"
     l3_cards: list[dict[str, Any]] = [
@@ -231,18 +232,18 @@ def _build_transmission_lanes(
     newly_sat = epoch_data.get("newly_saturated") or []
     for item in newly_sat[:2]:
         bname = str(item.get("name") or "")
-        m50 = item.get("months_50_to_85")
+        m50 = item.get("months_50_to_70")
         peak = item.get("peak_sota")
         l3_cards.append(
             {
                 "id": f"sat_{bname.lower().replace(' ', '_').replace('-', '_')[:24]}",
-                "title_zh": f"{bname} 突破 85% 饱和线",
-                "title_en": f"{bname} Crossed 85% Saturation",
+                "title_zh": f"{bname} 突破 70% 饱和线",
+                "title_en": f"{bname} Crossed 70% Saturation",
                 "benchmark_name": bname,
                 "sota_pct": peak,
                 "gain_6m": None,
-                "evidence_zh": f"50%→85% 仅耗时 {m50} 个月（峰值 {peak}%）",
-                "evidence_en": f"50%→85% compressed to {m50} months (peak {peak}%)",
+                "evidence_zh": f"50%→70% 仅耗时 {m50} 个月（峰值 {peak}%）",
+                "evidence_en": f"50%→70% compressed to {m50} months (peak {peak}%)",
             }
         )
 
@@ -429,10 +430,8 @@ def _build_generational_compression(
                     "label_en": g.get("label_en"),
                     "release_year": g.get("release_year"),
                     "peak_sota": g.get("peak_sota"),
-                    "days_50_to_80": g.get("days_50_to_80"),
-                    "months_50_to_80": g.get("months_50_to_80"),
-                    "days_50_to_85": g.get("days_50_to_85"),
-                    "months_50_to_85": g.get("months_50_to_85"),
+                    "days_50_to_70": g.get("days_50_to_70"),
+                    "months_50_to_70": g.get("months_50_to_70"),
                     "slope_3m_pp": g.get("slope_3m_pp"),
                     "quadrant": g.get("quadrant"),
                     "latest_date": g.get("latest_date"),
@@ -440,9 +439,10 @@ def _build_generational_compression(
             )
         out["arc_agi"] = {
             "family_id": "arc_agi",
-            "title_zh": "ARC-AGI 三代饱和窗口暴缩（非 Adapter 标准口径）",
-            "title_en": "ARC-AGI Generational Saturation Compression (Non-Adapter)",
-            "metric_window": "50_to_80",
+            "title_zh": "ARC-AGI 三代 50%→70% 饱和耗时对照（非 Adapter 标准口径）",
+            "title_en": "ARC-AGI 50%→70% Saturation Pace (Non-Adapter)",
+            "metric_window": "50_to_70",
+            "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
             "comparable_filter": arc_prize_data.get("comparable_filter") or "non_adapter_non_human",
             "excluded_provider_adapter_total": int(arc_prize_data.get("excluded_provider_adapter_total") or 0),
             "v1_to_v2_compression_pct": gsumm.get("v1_to_v2_compression_pct"),
@@ -469,10 +469,11 @@ def _build_generational_compression(
                     "legacy_name": t2.get("name"),
                     "legacy_sota": t2.get("peak_sota"),
                     "legacy_quadrant": t2.get("quadrant"),
-                    "legacy_months_50_to_80": t2.get("months_50_to_80"),
+                    "legacy_months_50_to_70": t2.get("months_50_to_70"),
                     "next_name": t3.get("name"),
                     "next_sota": t3.get("peak_sota"),
                     "next_quadrant": t3.get("quadrant"),
+                    "next_months_50_to_70": t3.get("months_50_to_70"),
                     "next_slope_3m_pp": t3.get("slope_3m_pp"),
                 }
             )
@@ -488,10 +489,11 @@ def _build_generational_compression(
                     "legacy_name": tv1.get("name"),
                     "legacy_sota": tv1.get("peak_sota"),
                     "legacy_quadrant": tv1.get("quadrant"),
-                    "legacy_months_50_to_80": tv1.get("months_50_to_80"),
+                    "legacy_months_50_to_70": tv1.get("months_50_to_70"),
                     "next_name": tvbk.get("name"),
                     "next_sota": tvbk.get("peak_sota"),
                     "next_quadrant": tvbk.get("quadrant"),
+                    "next_months_50_to_70": tvbk.get("months_50_to_70"),
                     "next_slope_3m_pp": tvbk.get("slope_3m_pp"),
                 }
             )
@@ -514,7 +516,7 @@ def _build_saturation_quadrants(
     tau_bench_data: Optional[Mapping[str, Any]],
     lmarena_data: Optional[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Group real P1 percentage benchmarks into <40% / 40%-80% / >=80% quadrants.
+    """Group real P1 percentage benchmarks into <40% / 40%-70% / >=70% quadrants.
 
     LMArena tracks (Agent success rate & WebDev Elo) are NEVER mixed into percentage
     saturation quadrant counts; they are emitted separately under ``arena_corroboration``.
@@ -531,7 +533,7 @@ def _build_saturation_quadrants(
         track_en: str,
         peak_sota: Optional[float],
         slope_3m_pp: Optional[float],
-        months_50_to_80: Optional[float] = None,
+        months_50_to_70: Optional[float] = None,
         latest_date: Optional[str] = None,
         quadrant: Optional[str] = None,
         note_zh: str = "",
@@ -540,8 +542,10 @@ def _build_saturation_quadrants(
         if peak_sota is None:
             return
         val = round(float(peak_sota), 2)
-        q = quadrant if quadrant in ("low_saturation", "climbing", "near_saturated") else (
-            "low_saturation" if val < 40.0 else ("climbing" if val < 80.0 else "near_saturated")
+        q = (
+            "low_saturation"
+            if val < 40.0
+            else ("climbing" if val < SATURATION_THRESHOLD_PCT else "near_saturated")
         )
         pct_items.append(
             {
@@ -554,7 +558,7 @@ def _build_saturation_quadrants(
                 "metric_unit": "pct",
                 "peak_sota": val,
                 "slope_3m_pp": round(float(slope_3m_pp), 2) if slope_3m_pp is not None else None,
-                "months_50_to_80": round(float(months_50_to_80), 1) if months_50_to_80 is not None else None,
+                "months_50_to_70": round(float(months_50_to_70), 1) if months_50_to_70 is not None else None,
                 "latest_date": latest_date,
                 "quadrant": q,
                 "note_zh": note_zh,
@@ -576,7 +580,7 @@ def _build_saturation_quadrants(
                 track_en=str(b.get("track_en") or ""),
                 peak_sota=b.get("peak_sota"),
                 slope_3m_pp=b.get("slope_3m_pp"),
-                months_50_to_80=b.get("months_50_to_80"),
+                months_50_to_70=b.get("months_50_to_70"),
                 latest_date=b.get("latest_date"),
                 quadrant=b.get("quadrant"),
             )
@@ -598,7 +602,7 @@ def _build_saturation_quadrants(
                 track_en="Abstract Reasoning",
                 peak_sota=g.get("peak_sota"),
                 slope_3m_pp=g.get("slope_3m_pp"),
-                months_50_to_80=g.get("months_50_to_80"),
+                months_50_to_70=g.get("months_50_to_70"),
                 latest_date=g.get("latest_date"),
                 quadrant=g.get("quadrant"),
                 note_zh=note_zh,
@@ -662,7 +666,7 @@ def _build_saturation_quadrants(
                 track_en=t_en,
                 peak_sota=t.get("peak_sota"),
                 slope_3m_pp=t.get("slope_3m_pp"),
-                months_50_to_80=t.get("months_50_to_80"),
+                months_50_to_70=t.get("months_50_to_70"),
                 latest_date=t.get("latest_date"),
                 quadrant=t.get("quadrant"),
             )
@@ -704,7 +708,7 @@ def _build_saturation_quadrants(
             )
 
     return {
-        "thresholds": {"low_max_pct": 40.0, "climbing_max_pct": 80.0},
+        "thresholds": {"low_max_pct": 40.0, "climbing_max_pct": SATURATION_THRESHOLD_PCT},
         "excludes_elo_from_pct_quadrants": True,
         "counts": {
             "low_saturation": len(low_sat),
@@ -759,7 +763,7 @@ def build_halflife_snapshot(
                 "era": "2024",
                 "release_date": swebench.get("first_date") or "2023-10-10",
                 "peak_sota": swebench.get("peak_sota"),
-                "months_50_to_85": None,
+                "months_50_to_70": swebench.get("months_50_to_70"),
                 "points": swebench.get("frontier_points") or [],
             },
         )
@@ -809,6 +813,7 @@ def build_halflife_snapshot(
         ),
         "source_urls": source_urls,
         "latest_eval_date": latest_eval_date,
+        "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
         "total_parsed_curves": int(epoch.get("total_parsed_curves") or 0),
         "percentage_curves": int(epoch.get("percentage_curves") or 0),
         "cohort_eligible_benchmarks": int(epoch.get("cohort_eligible_benchmarks") or 0),
@@ -842,6 +847,7 @@ def build_halflife_snapshot(
 
     snapshot = {
         "schema_version": SCHEMA_VERSION,
+        "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "snapshot_date": as_of,
         "scope_note": dict(SCOPE_NOTE),
@@ -886,33 +892,33 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
     ]
 
     if cohorts:
-        lines.append("### 6.1 评测能力饱和压缩统计（Epoch AI CC-BY 4.0，严格按基准真实发布年份分组）")
+        lines.append("### 6.1 评测能力饱和压缩统计（Epoch AI CC-BY 4.0，严格按基准真实发布年份分组，统一 70% 饱和线）")
         lines.append("")
         for c in cohorts:
-            med = c.get("median_months_50_to_85")
+            med = c.get("median_months_50_to_70")
             med_str = f"{med} 个月" if med is not None else "N/A"
             lines.append(
                 f"- **{c.get('label_zh', c.get('era'))} 年**：纳入 {c.get('total_benchmarks', 0)} 个基准，"
-                f"已达 ≥85% 共 {c.get('reached_85_count', 0)} 个；"
-                f"50%→85% 有效样本 n={c.get('n_50_to_85', 0)}，中位时长 **{med_str}**"
+                f"已达 ≥70% 共 {c.get('reached_70_count', 0)} 个；"
+                f"50%→70% 有效样本 n={c.get('n_50_to_70', 0)}，中位时长 **{med_str}**"
             )
         if headline.get("compression_pct") is not None:
             lines.append(
-                f"- **饱和压缩结论**：50%→85% 中位时长由 {headline.get('baseline_era')} 年的 "
-                f"{headline.get('baseline_median_months_50_to_85')} 个月压缩至 "
-                f"{headline.get('latest_era')} 年的 {headline.get('latest_median_months_50_to_85')} 个月"
+                f"- **饱和压缩结论**：50%→70% 中位时长由 {headline.get('baseline_era')} 年的 "
+                f"{headline.get('baseline_median_months_50_to_70')} 个月压缩至 "
+                f"{headline.get('latest_era')} 年的 {headline.get('latest_median_months_50_to_70')} 个月"
                 f"（缩短 {headline.get('compression_pct')}%）"
             )
         lines.append("")
 
     newly_sat = bench.get("newly_saturated") or []
     if newly_sat:
-        lines.append("### 6.2 近期逼近或突破 85% 饱和警戒线的基准（L3 饱和信号）")
+        lines.append("### 6.2 近期逼近或突破 70% 饱和警戒线的基准（L3 饱和信号）")
         lines.append("")
         for item in newly_sat[:6]:
             lines.append(
                 f"- **{item['name']}**（发布 {item.get('release_date', 'N/A')}）：峰值 SOTA "
-                f"{item['peak_sota']}%，50%→85% 仅用 {item['months_50_to_85']} 个月"
+                f"{item['peak_sota']}%，50%→70% 仅用 {item['months_50_to_70']} 个月"
             )
         swe = bench.get("swebench_summary") or {}
         if swe.get("status") == "ok" and swe.get("peak_sota") is not None:
@@ -981,21 +987,26 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
     tau_comp = gen_comp.get("tau_family") or {}
     q_counts = quads.get("counts") or {}
     if arc_comp.get("generations") or tau_comp.get("pairs") or q_counts.get("total_pct_benchmarks"):
-        lines.append("### 6.6 P1 前沿基准代际暴缩与多赛道饱和象限（5 大零反爬纯静态源）")
+        lines.append("### 6.6 P1 前沿基准代际饱和对照与多赛道饱和象限（5 大零反爬纯静态源，统一 70% 饱和线）")
         lines.append("")
         if arc_comp.get("generations"):
             gen_parts = []
             for g in arc_comp["generations"]:
-                d50 = g.get("days_50_to_80")
-                m50 = g.get("months_50_to_80")
+                d50 = g.get("days_50_to_70")
+                m50 = g.get("months_50_to_70")
                 s3 = g.get("slope_3m_pp")
                 s3_str = f"，近3月 {s3:+.1f}pp" if s3 is not None else ""
-                dur_str = f"50%→80% 用时 {d50} 天（{m50} 月）" if d50 is not None else "待跨过 80%"
+                dur_str = f"50%→70% 用时 {d50} 天（{m50} 月）" if d50 is not None else "待跨过 70%"
                 gen_parts.append(f"{g.get('name')} 峰值 {g.get('peak_sota')}%（{dur_str}{s3_str}）")
             comp_v3 = arc_comp.get("v1_to_v3_compression_pct")
-            comp_note = f"，v1→v3 饱和耗时缩短 **{comp_v3}%**" if comp_v3 is not None else ""
+            if comp_v3 is not None and comp_v3 > 0:
+                comp_note = f"，v1→v3 饱和耗时缩短 **{comp_v3}%**"
+            elif comp_v3 is not None and comp_v3 < 0:
+                comp_note = f"，v1→v3 饱和耗时变化 **+{abs(comp_v3)}%**"
+            else:
+                comp_note = ""
             lines.append(
-                f"- **ARC-AGI 代际对照（非 Adapter 标准口径）**："
+                f"- **ARC-AGI 代际对照（非 Adapter 标准口径，50%→70%）**："
                 + "；".join(gen_parts)
                 + comp_note
             )
@@ -1018,7 +1029,7 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
                 + (f"（近3月 {x['slope_3m_pp']:+.1f}pp）" if x.get("slope_3m_pp") else "")
                 for x in climb_list[:5]
             )
-            lines.append(f"- **爬坡放量主战场（40%–80%）**：{climb_str}")
+            lines.append(f"- **爬坡放量主战场（40%–70%）**：{climb_str}")
         arena_tracks = (quads.get("arena_corroboration") or {}).get("tracks") or []
         if arena_tracks:
             arena_parts = []
