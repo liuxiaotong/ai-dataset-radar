@@ -10,20 +10,22 @@ logger = logging.getLogger("change_tracker")
 def generate_change_summary(
     reports_base_dir: Path,
     current_date: str,
+    *,
+    db_path: Path | None = None,
 ) -> str | None:
-    """Compare today's report with the previous and write a change summary.
+    """Compare today's report with the previous report and/or ``radar.db`` history.
 
     Args:
         reports_base_dir: Path to data/reports/ directory.
         current_date: Today's date string (YYYY-MM-DD).
+        db_path: Optional path to ``radar.db`` (defaults to ``reports_base_dir.parent / "radar.db"``).
 
     Returns:
-        Path string to the generated changes file, or None if no previous report.
+        Path string to the generated changes file, or None if neither a previous report
+        nor prior ``radar.db`` history exists.
     """
     reports_base_dir = Path(reports_base_dir)
     prev_path = find_previous_report(reports_base_dir, current_date)
-    if prev_path is None:
-        return None
 
     curr_dir = reports_base_dir / current_date
     curr_candidates = sorted(curr_dir.glob("intel_report_*.json"))
@@ -36,13 +38,56 @@ def generate_change_summary(
     if curr_path is None:
         return None
 
-    with open(prev_path, encoding="utf-8") as f:
-        prev_data = json.load(f)
     with open(curr_path, encoding="utf-8") as f:
         curr_data = json.load(f)
 
-    prev_date = prev_path.parent.name
-    changes = compare_reports(prev_data, curr_data, prev_date, current_date)
+    # Query radar.db for historical download snapshots strictly before current_date so
+    # Download Movers recover even across multi-week windows or when prior JSON is missing.
+    db_movers: list[dict] = []
+    resolved_db = Path(db_path) if db_path is not None else (reports_base_dir.parent / "radar.db")
+    if resolved_db.is_file():
+        try:
+            from db import RadarDatabase
+
+            with RadarDatabase(str(resolved_db)) as db:
+                db_movers = db.get_download_movers(
+                    curr_data.get("datasets", []),
+                    current_date=current_date,
+                    max_lookback_days=60,
+                    limit=5,
+                )
+        except Exception as exc:
+            logger.warning("Failed reading radar.db for Download Movers: %s", exc)
+
+    if prev_path is None:
+        if not db_movers:
+            return None
+        prev_date = max((m.get("prev_date") or "" for m in db_movers), default="radar.db") or "radar.db"
+        changes = {
+            "prev_date": prev_date,
+            "curr_date": current_date,
+            "summary_deltas": [],
+            "category_changes": [],
+            "new_datasets": [],
+            "removed_datasets": [],
+            "download_movers": db_movers[:5],
+            "new_repos": [],
+            "gone_repos": [],
+            "stars_movers": [],
+            "new_papers": [],
+            "new_blog_count": 0,
+            "new_tweet_count": 0,
+        }
+    else:
+        with open(prev_path, encoding="utf-8") as f:
+            prev_data = json.load(f)
+        prev_date = prev_path.parent.name
+        changes = compare_reports(prev_data, curr_data, prev_date, current_date)
+        if db_movers:
+            changes["download_movers"] = _merge_download_movers(
+                changes.get("download_movers", []), db_movers, limit=5
+            )
+
     markdown = format_changes_markdown(changes)
 
     out_path = curr_dir / f"intel_report_{current_date}_changes.md"
@@ -52,8 +97,28 @@ def generate_change_summary(
     return str(out_path)
 
 
+def _merge_download_movers(
+    json_movers: list[dict],
+    db_movers: list[dict],
+    *,
+    limit: int = 5,
+) -> list[dict]:
+    """Merge JSON-diff movers with radar.db movers, preferring direct prev-report entries on ties."""
+    by_id: dict[str, dict] = {}
+    for m in db_movers:
+        did = m.get("id")
+        if did:
+            by_id[did] = m
+    for m in json_movers:
+        did = m.get("id")
+        if did:
+            by_id[did] = m
+    merged = sorted(by_id.values(), key=lambda x: abs(x.get("delta", 0)), reverse=True)
+    return merged[:limit]
+
+
 def find_previous_report(reports_base_dir: Path, current_date: str) -> Path | None:
-    """Find the most recent intel_report JSON before the given date."""
+    """Find the most recent intel_report JSON strictly before the given date."""
     reports_base_dir = Path(reports_base_dir)
     if not reports_base_dir.exists():
         return None
@@ -62,7 +127,7 @@ def find_previous_report(reports_base_dir: Path, current_date: str) -> Path | No
         [
             d
             for d in reports_base_dir.iterdir()
-            if d.is_dir() and d.name != current_date and d.name[:4].isdigit()
+            if d.is_dir() and d.name < current_date and d.name[:4].isdigit()
         ],
         reverse=True,
     )
@@ -129,14 +194,15 @@ def format_changes_markdown(changes: dict) -> str:
     lines.append("")
 
     # Summary table
-    lines.append("## Summary")
-    lines.append("")
-    lines.append("| Metric | Previous | Current | Change |")
-    lines.append("|--------|----------|---------|--------|")
-    for d in changes["summary_deltas"]:
-        delta_str = f"+{d['delta']}" if d["delta"] > 0 else str(d["delta"]) if d["delta"] != 0 else "--"
-        lines.append(f"| {d['label']} | {d['prev']:,} | {d['curr']:,} | {delta_str} |")
-    lines.append("")
+    if changes.get("summary_deltas"):
+        lines.append("## Summary")
+        lines.append("")
+        lines.append("| Metric | Previous | Current | Change |")
+        lines.append("|--------|----------|---------|--------|")
+        for d in changes["summary_deltas"]:
+            delta_str = f"+{d['delta']}" if d["delta"] > 0 else str(d["delta"]) if d["delta"] != 0 else "--"
+            lines.append(f"| {d['label']} | {d['prev']:,} | {d['curr']:,} | {delta_str} |")
+        lines.append("")
 
     # Category distribution
     cat_changes = changes.get("category_changes", [])

@@ -14,18 +14,18 @@
 
 ## Abstract
 
-Competitive intelligence for AI training data has long been constrained by three fundamental bottlenecks: **information asymmetry**, **source fragmentation**, and **reactive monitoring**. AI Dataset Radar proposes a multi-source asynchronous competitive intelligence engine that achieves full-pipeline concurrent crawling via aiohttp across 6 core data sources and 333+ monitored targets (86 HuggingFace orgs / 50 GitHub orgs / 71 blogs / 126 X accounts / Papers: arXiv + HF Papers / Reddit communities), reduces API call volume from $O(N)$ to $O(\Delta N)$ through org-level watermark incremental scanning, and closes the loop from passive observation to proactive alerting via 7 rule-based anomaly detection checks across 4 categories (zero data, thresholds, trends, and changes).
+Competitive intelligence for AI training data has long been constrained by three fundamental bottlenecks: **information asymmetry**, **source fragmentation**, and **reactive monitoring**. AI Dataset Radar proposes a multi-source asynchronous competitive intelligence engine that achieves full-pipeline concurrent crawling via aiohttp across 6 active data sources and 314+ monitored targets (95 HuggingFace orgs / 51 GitHub orgs / 71 blogs / 76 benchmark curves / 20 public job boards & an overseas expert platform / Papers: arXiv + HF Papers), reduces API call volume from $O(N)$ to $O(\Delta N)$ through org-level watermark incremental scanning, and closes the loop from passive observation to proactive alerting via 7 rule-based anomaly detection checks across 4 categories (zero data, thresholds, trends, and changes).
 
-> **AI Dataset Radar** implements a multi-source async competitive intelligence engine covering 86 HuggingFace orgs, 50 GitHub orgs, 71 blogs, 126 X accounts, papers (arXiv + HF Papers), and Reddit communities. The system features org-level watermark incremental scanning that reduces API calls from $O(N)$ to $O(\Delta N)$, rule-based anomaly alerting with 7 rules across 4 categories, and three-dimensional cross-analysis (competitive matrix, dataset lineage, org relationship graph). It exposes 19 MCP tools, 19 REST endpoints, and 7 Claude Code Skills for agent-native integration.
+> **AI Dataset Radar** implements a multi-source async competitive intelligence engine covering 95 HuggingFace orgs, 51 GitHub orgs, 71 blogs, 76 benchmark curves, 20 public job boards & an overseas expert platform, and papers (arXiv + HF Papers). The system features org-level watermark incremental scanning that reduces API calls from $O(N)$ to $O(\Delta N)$, rule-based anomaly alerting with 7 rules across 4 categories, and three-dimensional cross-analysis (competitive matrix, dataset lineage, org relationship graph). It exposes 19 MCP tools, 19 REST endpoints, and 7 Claude Code Skills for agent-native integration.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    subgraph S[" 6 Core Data Sources · 333+ Targets"]
+    subgraph S[" 6 Active Data Sources · 314+ Targets"]
         direction LR
-        S1["HuggingFace<br/>86 orgs"] ~~~ S2["GitHub<br/>50 orgs"] ~~~ S3["Blogs<br/>71 sources"]
-        S4["Papers<br/>arXiv + HF"] ~~~ S5["X / Twitter<br/>126 accounts"] ~~~ S6["Reddit<br/>communities"]
+        S1["HuggingFace<br/>95 orgs"] ~~~ S2["GitHub<br/>51 orgs"] ~~~ S3["Blogs<br/>71 sources"]
+        S4["Papers<br/>arXiv + HF"] ~~~ S5["Eval Curves<br/>76 benchmarks"] ~~~ S6["Public Demand<br/>20 boards + platform"]
     end
 
     S --> T["Trackers<br/>aiohttp async · org-level watermark"]
@@ -58,7 +58,7 @@ flowchart TD
 
 | Feature | Description |
 |:---|:---|
-| **Multi-Source Async Crawling** | 6 core sources, 333+ targets via aiohttp full-pipeline concurrency; 500+ concurrent requests per scan |
+| **Multi-Source Async Crawling** | 6 active sources, 314+ targets via aiohttp full-pipeline concurrency; 500+ concurrent requests per scan |
 | **Watermark Incremental Scanning** | Org-level watermark per source; API calls from $O(N)$ to $O(\Delta N)$ |
 | **Three-Dimensional Cross-Analysis** | Competitive matrix + dataset lineage + org relationship graph |
 | **Anomaly Detection & Alerting** | 7 rules across 4 categories (zero data / thresholds / trends / changes); fingerprint dedup; Email + Webhook distribution |
@@ -89,12 +89,12 @@ docker compose run scan
 
 | Source | Count | Coverage |
 |:---|---:|:---|
-| **HuggingFace** | 86 orgs | 67 labs + 28 vendors (86 unique HF orgs, incl. robotics, Europe, Asia-Pacific) |
+| **HuggingFace** | 95 orgs | 81 labs + 14 vendors (95 unique HF orgs, incl. robotics, Europe, Asia-Pacific) |
 | **Blogs** | 71 sources | Labs + researchers + independent blogs + data vendors |
-| **GitHub** | 50 orgs | AI labs + Chinese open-source + robotics + data vendors |
+| **GitHub** | 51 orgs | AI labs + Chinese open-source + robotics + data vendors |
 | **Papers** | 2 sources | arXiv (cs.CL/AI/LG/CV/RO) + HF Papers |
-| **X/Twitter** | 126 accounts | 13 categories: CEOs/Leaders + researchers + robotics |
-| **Reddit** | 6 communities | MachineLearning, LanguageTechnology, LocalLLaMA, dataset, deeplearning, artificial |
+| **Benchmark Curves** | 76 curves | Epoch AI saturation trajectories + SWE-bench leaderboard tracking |
+| **Public Demand Side** | 20+ sources | 20 public job boards + an overseas expert marketplace (strictly anonymized) |
 
 ## Ecosystem
 

@@ -23,6 +23,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from halflife_sanitizer import find_forbidden_company_mentions
+
 
 @dataclass(frozen=True)
 class Violation:
@@ -328,6 +330,122 @@ FORBIDDEN_TONE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("内部输入材料自述", re.compile(r"(?:所给(?:数据卡|材料|摘要)|数据卡摘要不足以确认|给定(?:材料|数据)中)")),
     ("内部窗口/下载扫描自述", re.compile(r"(?:窗口外.{0,8}扫描|扫描下载量)")),
 )
+
+_HALFLIFE_SECTION_HEADER_RE = re.compile(
+    r"^#{2,4}\s*(?:1\.5\s*)?.*?(?:半衰期|先行预警).*$",
+    re.MULTILINE,
+)
+_DEMAND_SIDE_CONTEXT_RE = re.compile(
+    r"(?:公开招聘板|招聘板|专家标注平台|海外公开专家|时薪|\$\d+[\s–-]+\$?\d+\s*/\s*hr|"
+    r"美元\s*/\s*小时|ATS|饱和中位时长|50%\s*(?:→|->)\s*85%|半衰期观测)",
+    re.IGNORECASE,
+)
+_OVERCLAIM_COMMERCIAL_WINDOW_RE = re.compile(
+    r"(?:(?:直接|已经|实证)?(?:测出|证明|证实).{0,16}(?:1\s*个月|一个月).{0,8}(?:商业)?售卖窗口|"
+    r"公开(?:评测|数据).{0,12}(?:等同于|直接反映).{0,12}(?:内部|商业)售卖窗口|"
+    r"1\s*个月商业售卖窗口)",
+    re.IGNORECASE,
+)
+_VALID_STAGE_TAG_RE = re.compile(r"\bL[0-3]\b")
+
+
+def _extract_halflife_section(text: str) -> str:
+    m = _HALFLIFE_SECTION_HEADER_RE.search(text)
+    if not m:
+        return ""
+    rest = text[m.end() :]
+    end = re.search(r"\n#{1,3}\s+", rest)
+    return rest[: end.start()] if end else rest
+
+
+def _check_demand_side_sanitization_and_wording(text: str) -> list[Violation]:
+    """Enforce Hard Constraints #1 & #2 on demand-side & half-life prose."""
+    violations: list[Violation] = []
+    seen: set[tuple[str, str]] = set()
+
+    # 1. Whole half-life / leading warning section must be 100% free of forbidden company/platform names
+    hl_section = _extract_halflife_section(text)
+    if hl_section:
+        for hit in find_forbidden_company_mentions(hl_section, include_hosts=True):
+            key = ("hl", hit["entity"])
+            if key in seen:
+                continue
+            seen.add(key)
+            violations.append(
+                Violation(
+                    "FORBIDDEN_COMPANY_IN_DEMAND_SECTION",
+                    (
+                        f"「半衰期与先行预警」板块禁止出现具体公司或平台名称「{hit['entity']}」（命中 `{hit['match']}`），"
+                        "请改为「20 家前沿 AI 实验室与数据机构公开招聘板」「海外公开专家标注平台」等聚合脱敏表述"
+                    ),
+                    excerpt=hit["excerpt"][:140],
+                )
+            )
+
+    # 2. Any line anywhere discussing ATS / expert marketplace / hourly rates / saturation cohorts
+    #    must also remain strictly anonymized, and never overclaim private commercial selling windows.
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _DEMAND_SIDE_CONTEXT_RE.search(stripped):
+            for hit in find_forbidden_company_mentions(stripped, include_hosts=True):
+                key = ("line", f"{lineno}:{hit['entity']}")
+                if key in seen:
+                    continue
+                seen.add(key)
+                violations.append(
+                    Violation(
+                        "FORBIDDEN_COMPANY_IN_DEMAND_SECTION",
+                        (
+                            f"第 {lineno} 行需求侧/半衰期表述禁止出现具体公司或平台名称「{hit['entity']}」"
+                            f"（命中 `{hit['match']}`），请使用聚合脱敏口径"
+                        ),
+                        excerpt=stripped[:140],
+                    )
+                )
+        m_over = _OVERCLAIM_COMMERCIAL_WINDOW_RE.search(stripped)
+        if m_over:
+            violations.append(
+                Violation(
+                    "OVERCLAIM_COMMERCIAL_WINDOW",
+                    (
+                        f"第 {lineno} 行越界表述「{m_over.group(0)}」：P0 纯公开数据仅衡量评测能力饱和半衰期与公开需求侧信号，"
+                        "不得表述为直接测出内部商业售卖窗口"
+                    ),
+                    excerpt=stripped[:140],
+                )
+            )
+
+    # 3. Validate L0-L3 stage column in Section 3.1 when present
+    m_dem = re.search(r"#{2,4}\s*(?:3\.1|.*需求信号).*?\n", text)
+    if m_dem:
+        rest = text[m_dem.end() :]
+        tbl = re.search(r"(\|.+\|[\s\S]*?)(?:\n\n|\n#{2,4}\s|\Z)", rest)
+        if tbl:
+            rows = [ln.strip() for ln in tbl.group(1).splitlines() if ln.strip().startswith("|")]
+            if len(rows) >= 3:
+                headers = [c.strip().strip("*") for c in rows[0].split("|")[1:-1]]
+                stage_idx = next(
+                    (i for i, h in enumerate(headers) if "信号阶段" in h or "阶段" == h),
+                    None,
+                )
+                if stage_idx is not None:
+                    for row_ln in rows[2:]:
+                        cells = [c.strip() for c in row_ln.split("|")[1:-1]]
+                        if stage_idx < len(cells) and not _VALID_STAGE_TAG_RE.search(cells[stage_idx]):
+                            violations.append(
+                                Violation(
+                                    "INVALID_SIGNAL_STAGE",
+                                    (
+                                        f"3.1 需求信号表「信号阶段」列取值 `{cells[stage_idx]}` 不合法，"
+                                        "必须包含 L0 / L1 / L2 / L3 分层标记"
+                                    ),
+                                    excerpt=row_ln[:140],
+                                )
+                            )
+
+    return violations
 
 
 def _parse_date(value: Any) -> date | None:
@@ -1246,6 +1364,9 @@ def verify_insights_text(insights_text: str, report: dict[str, Any]) -> list[Vio
                         excerpt=stripped[:140],
                     )
                 )
+
+    # 7. External demand-side sanitization, rigorous scope wording, and L0-L3 stage validation
+    violations.extend(_check_demand_side_sanitization_and_wording(text))
 
     return violations
 

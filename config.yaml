@@ -1260,9 +1260,9 @@ sources:
     mode: targeted
 
 
-  # Semantic Scholar - 高影响力论文追踪
+  # Semantic Scholar - 高影响力论文追踪（长期 429/0 条，默认关闭，保留代码）
   semantic_scholar:
-    enabled: true
+    enabled: false
     keywords:
       - "dataset benchmark machine learning"
       - "training data large language model"
@@ -1392,11 +1392,11 @@ database:
   path: data/radar.db
 
 # =============================================================================
-# X/Twitter 监控配置 | X/Twitter Monitoring
+# X/Twitter 监控配置 | X/Twitter Monitoring（无 bearer token 且公共 RSSHub 长期失效，默认关闭，保留代码）
 # =============================================================================
 
 x_tracker:
-  enabled: true
+  enabled: false
   # Backend: "auto" (recommended, try RSSHub then API) | "rsshub" | "api"
   backend: auto
   # RSSHub instance URLs (tried in order, first success wins)
@@ -1569,11 +1569,11 @@ x_tracker:
     - "manipulation dataset"
 
 # =============================================================================
-# Reddit 追踪配置 | Reddit Tracker
+# Reddit 追踪配置 | Reddit Tracker（匿名拉取长期 0 条，默认关闭，保留代码）
 # =============================================================================
 
 reddit_tracker:
-  enabled: true
+  enabled: false
   subreddits:
     - MachineLearning
     - LanguageTechnology
@@ -1606,11 +1606,11 @@ hn_tracker:
     - "open source model"
 
 # =============================================================================
-# GitHub Trending 追踪 | GitHub Trending Tracker
+# GitHub Trending 追踪 | GitHub Trending Tracker（第三方代理长期不可用，默认关闭，保留代码）
 # =============================================================================
 
 github_trending:
-  enabled: true
+  enabled: false
   languages:
     - python
     - jupyter-notebook
@@ -1699,3 +1699,99 @@ publish_review:
     - semantic_scholar
     - x
     - reddit
+
+# =============================================================================
+# P0 半衰期观测与公开需求侧信号配置 | Half-Life & Public Demand Signals
+# 注意：以下技术采集端点仅用于内部采集器；所有对外输出必须严格聚合脱敏，不出现具体公司或平台名。
+# =============================================================================
+
+benchmark_saturation:
+  enabled: true
+  epoch_ai:
+    url: "https://epoch.ai/data/benchmark_data.zip"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  swebench:
+    url: "https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/master/data/leaderboards.json"
+    leaderboard: "Verified"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+
+ats_jobs_tracker:
+  enabled: true
+  user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  rate_limit_rps: 4.0
+  # 20 家实测 HTTP 200 的公开 Greenhouse / Ashby 招聘板（对外仅输出匿名聚合统计）
+  boards:
+    # Frontier Model Labs (4)
+    - provider: ashby
+      slug: openai
+      org_group: frontier_labs
+    - provider: greenhouse
+      slug: anthropic
+      org_group: frontier_labs
+    - provider: ashby
+      slug: mistral.ai
+      org_group: frontier_labs
+    - provider: greenhouse
+      slug: spacex
+      org_group: frontier_labs
+      required_filter: "(?:ai\\s*tutor|human\\s*data|xai|grok|post[- ]?train)"
+    # Emerging & Embodied Labs (8)
+    - provider: ashby
+      slug: cohere
+      org_group: emerging_and_robotics_labs
+    - provider: ashby
+      slug: thinkingmachines
+      org_group: emerging_and_robotics_labs
+    - provider: ashby
+      slug: primeintellect
+      org_group: emerging_and_robotics_labs
+    - provider: ashby
+      slug: physicalintelligence
+      org_group: emerging_and_robotics_labs
+    - provider: greenhouse
+      slug: figureai
+      org_group: emerging_and_robotics_labs
+    - provider: ashby
+      slug: perplexity
+      org_group: emerging_and_robotics_labs
+    - provider: greenhouse
+      slug: togetherai
+      org_group: emerging_and_robotics_labs
+    - provider: ashby
+      slug: datologyai
+      org_group: emerging_and_robotics_labs
+    # Data & Evaluation Organizations (8)
+    - provider: ashby
+      slug: mercor
+      org_group: data_organizations
+    - provider: ashby
+      slug: surge-ai
+      org_group: data_organizations
+    - provider: greenhouse
+      slug: scaleai
+      org_group: data_organizations
+    - provider: greenhouse
+      slug: snorkelai
+      org_group: data_organizations
+    - provider: ashby
+      slug: handshake
+      org_group: data_organizations
+    - provider: greenhouse
+      slug: prolific
+      org_group: data_organizations
+    - provider: greenhouse
+      slug: turing
+      org_group: data_organizations
+    - provider: greenhouse
+      slug: labelbox
+      org_group: data_organizations
+
+expert_marketplace_tracker:
+  enabled: true
+  # 公开 sitemap（遵循 robots.txt 开放条款；偶发 HTTP 403 自动降级保留上次成功快照）
+  sitemap_url: "https://work.mercor.com/sitemap.xml"
+  job_url_prefix: "/jobs/list_"
+  user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/; research-snapshot)"
+  timeout_seconds: 15
+  rate_limit_rps: 0.5
+  max_new_detail_fetches: 20

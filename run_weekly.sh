@@ -175,30 +175,11 @@ prepare_scan_health_overrides() {
     add_auto_degrade_flag "--no-github" "未配置 GITHUB_TOKEN"
   fi
 
-  gh_trending_status="$(curl_status "https://ghapi.huchen.dev/repositories?language=python&since=weekly" 10)"
-  if ! is_http_ok "$gh_trending_status"; then
-    add_auto_degrade_flag "--no-gh-trending" "GitHub Trending 源不可用（HTTP ${gh_trending_status}）"
-  fi
-
-  semantic_status="$(
-    if [ -n "${SEMANTIC_SCHOLAR_API_KEY:-}" ]; then
-      curl -sS -o /dev/null --max-time 10 \
-        -H "x-api-key: ${SEMANTIC_SCHOLAR_API_KEY}" \
-        -w "%{http_code}" \
-        "https://api.semanticscholar.org/graph/v1/paper/search?query=dataset&limit=1&fields=paperId" 2>/dev/null || echo "000"
-    else
-      curl -sS -o /dev/null --max-time 10 \
-        -w "%{http_code}" \
-        "https://api.semanticscholar.org/graph/v1/paper/search?query=dataset&limit=1&fields=paperId" 2>/dev/null || echo "000"
-    fi
-  )"
-  case "$semantic_status" in
-    200) ;;
-    *) add_auto_degrade_flag "--no-semantic-scholar" "Semantic Scholar 探活失败（HTTP ${semantic_status}）" ;;
-  esac
-
+  local gh_trending_enabled=false ss_enabled=false
   while IFS=$'\t' read -r kind value; do
     case "$kind" in
+      gh_trending_enabled) gh_trending_enabled="$value" ;;
+      ss_enabled) ss_enabled="$value" ;;
       x_enabled) X_ENABLED="$value" ;;
       x_has_bearer) X_HAS_BEARER="$value" ;;
       x_sample_account) X_SAMPLE_ACCOUNT="$value" ;;
@@ -211,6 +192,10 @@ import yaml
 
 config_path = Path(sys.argv[1])
 cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+gh_t = cfg.get("github_trending", {}) or {}
+print("gh_trending_enabled\t%s" % ("true" if gh_t.get("enabled", False) else "false"))
+ss = (cfg.get("sources", {}) or {}).get("semantic_scholar", {}) or {}
+print("ss_enabled\t%s" % ("true" if ss.get("enabled", False) else "false"))
 x = cfg.get("x_tracker", {}) or {}
 print("x_enabled\t%s" % ("true" if x.get("enabled", False) else "false"))
 print("x_has_bearer\t%s" % ("true" if str(x.get("bearer_token", "")).strip() else "false"))
@@ -224,6 +209,32 @@ for url in rsshub_urls:
     print("x_rsshub_url\t%s" % str(url).rstrip("/"))
 PY
 )
+
+  if [ "$gh_trending_enabled" = "true" ]; then
+    gh_trending_status="$(curl_status "https://ghapi.huchen.dev/repositories?language=python&since=weekly" 10)"
+    if ! is_http_ok "$gh_trending_status"; then
+      add_auto_degrade_flag "--no-gh-trending" "GitHub Trending 源不可用（HTTP ${gh_trending_status}）"
+    fi
+  fi
+
+  if [ "$ss_enabled" = "true" ]; then
+    semantic_status="$(
+      if [ -n "${SEMANTIC_SCHOLAR_API_KEY:-}" ]; then
+        curl -sS -o /dev/null --max-time 10 \
+          -H "x-api-key: ${SEMANTIC_SCHOLAR_API_KEY}" \
+          -w "%{http_code}" \
+          "https://api.semanticscholar.org/graph/v1/paper/search?query=dataset&limit=1&fields=paperId" 2>/dev/null || echo "000"
+      else
+        curl -sS -o /dev/null --max-time 10 \
+          -w "%{http_code}" \
+          "https://api.semanticscholar.org/graph/v1/paper/search?query=dataset&limit=1&fields=paperId" 2>/dev/null || echo "000"
+      fi
+    )"
+    case "$semantic_status" in
+      200) ;;
+      *) add_auto_degrade_flag "--no-semantic-scholar" "Semantic Scholar 探活失败（HTTP ${semantic_status}）" ;;
+    esac
+  fi
 
   if [ "${X_ENABLED:-false}" = "true" ] && [ "${X_HAS_BEARER:-false}" != "true" ] && [ ${#X_RSSHUB_URLS[@]} -gt 0 ]; then
     local x_status x_ok=false base
@@ -351,6 +362,9 @@ publish_via_pr() {
     "llms-full.txt"
     "llms-manifest.json"
   )
+  if [ -f "$WEBSITE_DIR/insights/.halflife_snapshot.json" ]; then
+    files+=("insights/.halflife_snapshot.json")
+  fi
 
   cleanup_publish_dir() {
     git -C "$WEBSITE_DIR" worktree remove --force "$publish_dir" >/dev/null 2>&1 || rm -rf "$publish_dir"

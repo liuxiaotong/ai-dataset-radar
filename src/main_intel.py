@@ -47,9 +47,14 @@ from analyzers.dataset_lineage import DatasetLineageTracker
 from analyzers.org_graph import OrgRelationshipGraph
 from intel_report import IntelReportGenerator
 from scrapers.arxiv import ArxivScraper
+from scrapers.epoch_benchmarks import EpochBenchmarksScraper
 from scrapers.hf_papers import HFPapersScraper
 from scrapers.huggingface import HuggingFaceScraper
 from scrapers.modelscope import ModelScopeScraper
+from scrapers.swebench import SWEBenchScraper
+from trackers.ats_jobs_tracker import ATSJobsTracker
+from trackers.expert_marketplace_tracker import ExpertMarketplaceTracker
+from halflife_snapshot import build_halflife_snapshot, format_halflife_prompt_section
 from output_formatter import DualOutputFormatter
 from db import RadarDatabase
 from analyzers.trend import TrendAnalyzer
@@ -358,6 +363,7 @@ def format_insights_prompt(
     gh_trending: dict = None,
     producthunt: dict = None,
     period: dict = None,
+    halflife_snapshot: dict = None,
 ) -> str:
     """Format data with analysis prompt for LLM consumption.
 
@@ -904,6 +910,12 @@ def format_insights_prompt(
     else:
         lines.append("无相关论文\n")
 
+    # ── Section 6.5: Benchmark Saturation & Anonymized Public Demand Signals ──
+    if halflife_snapshot:
+        hl_md = format_halflife_prompt_section(halflife_snapshot)
+        if hl_md:
+            lines.append(hl_md)
+
     # ── Analysis Prompt ──
     lines.append("=" * 60)
     lines.append("  分析要求")
@@ -916,6 +928,7 @@ def format_insights_prompt(
 3. 标注「创建超30天｜HF为近30天口径，禁止写成累计下载」的条目，其下载数仅为近 30 天下载量，严禁写成「累计下载」「总下载」，也不要写成不带限定的「下载 N」，请统一写明「近 30 天下载 N」；标注「疑似镜像/无正文说明」的条目不得直接写成一手首发。
 4. 引用数据集、仓库、论文时必须使用上方材料中真实出现的标识（`org/name` 与 `arXiv:YYMM.NNNNN`），严禁编造或改写标识，引用论文须附带 `arXiv:ID` 并严格依据完整摘要与作者机构表述结论。
 5. 严禁内部 BD/销售/管理层备忘录口吻（如“仍需客户访谈验证”“尚未形成采购需求”“不宜大规模招募专家”“先从某窄任务试点”），也不要自述采集或扫描过程（如“扫描材料中的”“所给数据卡摘要不足以确认”“窗口外扫描下载量”）。
+6. 在「本周半衰期与先行预警」板块以及任何招聘板/专家标注平台/饱和曲线分析中，必须严格对外脱敏：严禁点名任何具体公司或同业平台名称，一律使用「20 家前沿 AI 实验室与数据机构公开招聘板」「海外公开专家标注平台」等聚合口径；严格区分「公开评测能力饱和半衰期」与「私有商业售卖窗口」，绝不夸大。
 
 请提供以下分析：
 
@@ -1911,8 +1924,38 @@ async def async_main(args):
         from utils.watermark import WatermarkStore
 
         output_dir = Path(config.get("report", {}).get("output_dir", "data"))
+        db_cfg_path = (config.get("database") or {}).get("path")
+        db_path = Path(db_cfg_path) if db_cfg_path else (output_dir / "radar.db")
+        if not db_path.is_absolute() and db_cfg_path and output_dir != Path("data"):
+            db_path = output_dir / "radar.db"
         watermarks = WatermarkStore(output_dir / "watermarks.json")
         window, is_backfill = _resolve_scan_window(args)
+        date_str = window.end.isoformat() if window is not None else datetime.now().strftime("%Y-%m-%d")
+
+        # P0 Half-Life Observatory collectors (zero API keys; graceful fallback on failure)
+        bench_cfg = config.get("benchmark_saturation", {}) or {}
+        epoch_scraper = (
+            EpochBenchmarksScraper(config, http_client=http_client)
+            if not getattr(args, "no_benchmarks", False) and bench_cfg.get("enabled", True)
+            else None
+        )
+        swebench_scraper = (
+            SWEBenchScraper(config, http_client=http_client)
+            if not getattr(args, "no_benchmarks", False) and bench_cfg.get("enabled", True)
+            else None
+        )
+        ats_cfg = config.get("ats_jobs_tracker", {}) or {}
+        ats_tracker = (
+            ATSJobsTracker(config, http_client=http_client)
+            if not is_backfill and not getattr(args, "no_ats", False) and ats_cfg.get("enabled", False)
+            else None
+        )
+        mkt_cfg = config.get("expert_marketplace_tracker", {}) or {}
+        marketplace_tracker = (
+            ExpertMarketplaceTracker(config, http_client=http_client)
+            if not is_backfill and not getattr(args, "no_marketplace", False) and mkt_cfg.get("enabled", False)
+            else None
+        )
         full_scan = getattr(args, "full_scan", False) or window is not None
         incremental = (
             not full_scan
@@ -1961,6 +2004,10 @@ async def async_main(args):
         gh_trending = {"repos": [], "metadata": {}}
         producthunt = {"products": [], "metadata": {}}
         papers = []
+        epoch_data = None
+        swebench_data = None
+        ats_data = None
+        marketplace_data = None
 
         # Pre-build paper scrapers
         arxiv_scraper = None
@@ -2107,6 +2154,14 @@ async def async_main(args):
                 days=_days("producthunt"), source_watermarks=ph_source_watermarks
             )
 
+        if epoch_scraper:
+            logger.info("  ↳ 评测饱和曲线 (Epoch AI)...")
+            tasks["epoch_benchmarks"] = epoch_scraper.fetch(snapshot_date=date_str)
+
+        if swebench_scraper:
+            logger.info("  ↳ 评测饱和榜单 (SWE-bench)...")
+            tasks["swebench"] = swebench_scraper.fetch(snapshot_date=date_str)
+
         if arxiv_scraper:
             if not hf_papers_scraper:
                 logger.info(_progress("论文抓取 (arXiv)..."))
@@ -2216,6 +2271,20 @@ async def async_main(args):
                     elif key == "hf_general":
                         hf_general_datasets = result or []
                         logger.info("  ✓ HuggingFace 通用: %d 数据集", len(hf_general_datasets))
+                    elif key == "epoch_benchmarks":
+                        epoch_data = result
+                        logger.info(
+                            "  ✓ Epoch AI 基准: %d 条曲线 (%s)",
+                            (result or {}).get("total_parsed_curves", 0),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "swebench":
+                        swebench_data = result
+                        logger.info(
+                            "  ✓ SWE-bench: %d 条提交 (%s)",
+                            (result or {}).get("submission_count", 0),
+                            (result or {}).get("status", "unknown"),
+                        )
                 except Exception as e:
                     logger.warning("  ✗ %s: %s", key, e)
 
@@ -2357,41 +2426,107 @@ async def async_main(args):
                 logger.warning("  ⚠ %s", a)
             logger.warning("=" * 60)
 
-        # 8. Trend analysis (before report so trends appear in output).
+        # 8. Trend analysis & Half-Life snapshot persistence (before report so trends appear in output).
         # A past backfill must not record those rows as today's growth, while
         # an anchored live scan still records current stats into radar.db.
         trend_data = {}
+        halflife_snapshot = None
         try:
             if is_backfill:
-                logger.info("历史窗口跳过趋势库写入")
+                logger.info("历史窗口跳过趋势库与需求侧实时快照写入")
             else:
-                db_path = output_dir / "radar.db"
-                db = RadarDatabase(str(db_path))
-                trend_analyzer = TrendAnalyzer(db, config)
+                with RadarDatabase(str(db_path)) as db:
+                    trend_analyzer = TrendAnalyzer(db, config)
 
-                if all_datasets:
-                    trend_analyzer.record_daily_stats(all_datasets)
-                    trend_analyzer.calculate_trends(
-                        dataset_ids=trend_analyzer.last_recorded_ids
-                    )
+                    if all_datasets:
+                        trend_analyzer.record_daily_stats(all_datasets, date=date_str)
+                        trend_analyzer.calculate_trends(
+                            dataset_ids=trend_analyzer.last_recorded_ids,
+                            as_of_date=date_str,
+                        )
 
-                    # Inject growth rates into each dataset
-                    for ds in all_datasets:
-                        ds_id = ds.get("id", "")
-                        if ds_id:
-                            ds_trend = trend_analyzer.get_dataset_trend(ds_id)
-                            if ds_trend:
-                                ds["growth_7d"] = ds_trend.get("growth_7d")
-                                ds["growth_30d"] = ds_trend.get("growth_30d")
+                        # Inject growth rates into each dataset
+                        for ds in all_datasets:
+                            ds_id = ds.get("id", "")
+                            if ds_id:
+                                ds_trend = trend_analyzer.get_dataset_trend(
+                                    ds_id, as_of_date=date_str
+                                )
+                                if ds_trend:
+                                    ds["growth_7d"] = ds_trend.get("growth_7d")
+                                    ds["growth_30d"] = ds_trend.get("growth_30d")
 
-                    trend_data = {
-                        "top_growing_7d": trend_analyzer.get_top_growing_datasets(days=7, limit=10),
-                        "rising_7d": trend_analyzer.get_rising_datasets(days=7, limit=10),
-                    }
+                        trend_data = {
+                            "top_growing_7d": trend_analyzer.get_top_growing_datasets(
+                                days=7, limit=10, as_of_date=date_str
+                            ),
+                            "rising_7d": trend_analyzer.get_rising_datasets(
+                                days=7, limit=10, as_of_date=date_str
+                            ),
+                        }
 
-                db.close()
+                    # Run DB-backed demand-side trackers (graceful fallback, never fails scan)
+                    demand_tasks = {}
+                    if ats_tracker:
+                        ats_tracker._db = db
+                        demand_tasks["ats"] = ats_tracker.fetch_all(
+                            snapshot_date=date_str, persist_db=True
+                        )
+                    if marketplace_tracker:
+                        marketplace_tracker._db = db
+                        demand_tasks["marketplace"] = marketplace_tracker.fetch(
+                            snapshot_date=date_str, persist_db=True
+                        )
+                    if demand_tasks:
+                        d_keys = list(demand_tasks.keys())
+                        d_results = await asyncio.gather(
+                            *demand_tasks.values(), return_exceptions=True
+                        )
+                        for dk, dr in zip(d_keys, d_results):
+                            if isinstance(dr, Exception):
+                                logger.warning("  ✗ %s: %s", dk, dr)
+                                continue
+                            if dk == "ats":
+                                ats_data = dr
+                                logger.info(
+                                    "  ✓ 公开招聘板聚合: %d/%d 家, %d 相关岗 (%s)",
+                                    dr.get("boards_succeeded", 0),
+                                    dr.get("tracked_boards_count", 0),
+                                    dr.get("data_eval_roles_total", 0),
+                                    dr.get("status", "unknown"),
+                                )
+                            elif dk == "marketplace":
+                                marketplace_data = dr
+                                logger.info(
+                                    "  ✓ 海外专家平台聚合: %d 活跃项目 (%s)",
+                                    dr.get("active_projects_total", 0),
+                                    dr.get("status", "unknown"),
+                                )
+
+                    if any(x is not None for x in (epoch_data, swebench_data, ats_data, marketplace_data)):
+                        halflife_snapshot = build_halflife_snapshot(
+                            epoch_data=epoch_data,
+                            swebench_data=swebench_data,
+                            ats_data=ats_data,
+                            marketplace_data=marketplace_data,
+                            snapshot_date=date_str,
+                        )
+                        if epoch_data and epoch_data.get("status") == "ok":
+                            db.save_benchmark_saturation_snapshot(
+                                date_str, halflife_snapshot["benchmark_saturation"]
+                            )
         except Exception as e:
-            logger.warning("Trend analysis skipped: %s", e)
+            logger.warning("Trend / Half-Life DB analysis skipped: %s", e)
+
+        if halflife_snapshot is None and any(x is not None for x in (epoch_data, swebench_data)):
+            try:
+                halflife_snapshot = build_halflife_snapshot(
+                    epoch_data=epoch_data,
+                    swebench_data=swebench_data,
+                    snapshot_date=date_str,
+                )
+            except Exception as e:
+                logger.warning("Half-Life snapshot build skipped: %s", e)
 
         # 9. Generate report
         logger.info(_progress("生成报告..."))
@@ -2449,6 +2584,7 @@ async def async_main(args):
             "datasets_by_type": datasets_json,
             "papers": papers,
             "trend_data": trend_data,
+            "halflife_snapshot": halflife_snapshot,
             "competitor_matrix": competitor_matrix,
             "dataset_lineage": dataset_lineage,
             "org_graph": org_graph,
@@ -2456,9 +2592,15 @@ async def async_main(args):
 
         # Determine output directory — reports grouped by date.
         # A historical window is stored under its exclusive end date.
-        date_str = window.end.isoformat() if window is not None else datetime.now().strftime("%Y-%m-%d")
         reports_dir = output_dir / "reports" / date_str
         reports_dir.mkdir(parents=True, exist_ok=True)
+        if halflife_snapshot is not None:
+            hl_path = reports_dir / "halflife_snapshot.json"
+            hl_path.write_text(
+                json.dumps(halflife_snapshot, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            logger.info("Half-Life snapshot saved to: %s", hl_path)
         if is_backfill:
             gaps_path = reports_dir / "window_gaps.md"
             gaps_path.write_text(render_window_gaps(window), encoding="utf-8")
@@ -2498,7 +2640,9 @@ async def async_main(args):
         try:
             from analyzers.change_tracker import generate_change_summary
 
-            changes_path = generate_change_summary(output_dir / "reports", date_str)
+            changes_path = generate_change_summary(
+                output_dir / "reports", date_str, db_path=db_path
+            )
             if changes_path:
                 logger.info("  ✓ 变化报告: %s", changes_path)
         except Exception as e:
@@ -2564,6 +2708,7 @@ async def async_main(args):
                 gh_trending=gh_trending,
                 producthunt=producthunt,
                 period=all_data.get("period"),
+                halflife_snapshot=halflife_snapshot,
             )
             if is_backfill:
                 insights_content = (
@@ -2772,6 +2917,21 @@ def main():
         "--no-producthunt",
         action="store_true",
         help="Skip Product Hunt tracking",
+    )
+    parser.add_argument(
+        "--no-benchmarks",
+        action="store_true",
+        help="Skip Epoch AI & SWE-bench benchmark saturation tracking",
+    )
+    parser.add_argument(
+        "--no-ats",
+        action="store_true",
+        help="Skip public ATS job boards aggregation",
+    )
+    parser.add_argument(
+        "--no-marketplace",
+        action="store_true",
+        help="Skip public overseas expert marketplace snapshot",
     )
     parser.add_argument(
         "--no-insights",
@@ -3006,6 +3166,10 @@ async def run_intel_scan(
         gh_trending = {"repos": [], "metadata": {}}
         producthunt = {"products": [], "metadata": {}}
         papers = []
+        epoch_data = None
+        swebench_data = None
+        ats_data = None
+        marketplace_data = None
 
         keys = list(tasks.keys())
         results = await asyncio.gather(*tasks.values(), return_exceptions=True)
@@ -3275,6 +3439,7 @@ async def run_intel_scan(
                 gh_trending=gh_trending,
                 producthunt=producthunt,
                 period=all_data.get("period"),
+                halflife_snapshot=halflife_snapshot,
             )
 
             insights_prompt_path = reports_dir / f"intel_report_{date_str}_insights_prompt.md"

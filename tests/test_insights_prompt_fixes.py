@@ -162,7 +162,8 @@ def test_docs_match_config_and_implementation():
         assert "github.com/liuxiaotong/knowlyr-id" not in text, rel
         assert "Papers with Code" not in text, rel
         assert "125 X" not in text and "125 账户" not in text and "125 accounts" not in text, rel
-        assert "86" in text and "126" in text, rel
+        assert "126 X" not in text and "126 账户" not in text and "126 accounts" not in text, rel
+        assert "95" in text and "51" in text and "76" in text and "314+" in text, rel
         assert "ai-dataset-radar" in text, rel
         assert "workflows/ci.yml" not in text, rel
         assert "daily.yml" not in text, rel
