@@ -534,7 +534,7 @@ def test_helpers_and_full_snapshot_assembly() -> None:
         snapshot_date="2026-12-19",
     )
     assert_payload_sanitized(snap)
-    assert snap["schema_version"] == "2.0"
+    assert snap["schema_version"] == "3.0"
     assert snap["slope_sota_quadrant"]["points_count"] >= 4
     assert snap["environment_rotation"]["pairs"]
     prompt_md = format_halflife_prompt_section(snap)

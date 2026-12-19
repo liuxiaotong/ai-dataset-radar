@@ -43,13 +43,45 @@ COHORT_SPECS: tuple[tuple[str, str, str, int, int], ...] = (
     ("2025-2026", "2025–2026", "2025–2026", 2025, 2026),
 )
 
-# Representative benchmarks chosen for the saturation acceleration curve chart
-# (replaces obsolete 2019 WinoGrande with <40% next-gen OSWorld 2.0 environment).
+# Commercial data-vendor-owned, non-commercial, or archived/dead CSVs inside Epoch ZIP
+# that must NEVER enter external observatory outputs.
+EXCLUDED_VENDOR_BENCHMARK_FILES: frozenset[str] = frozenset(
+    {
+        "gdp_pdf_external.csv",
+        "apex_agents_external.csv",
+        "deepswe_external.csv",
+        "swe_bench_pro_external.csv",
+        "swe_bench_pro.csv",
+        "the_agent_company_external.csv",
+        "bfcl_external.csv",
+        "bfcl_v4_external.csv",
+        "workarena_external.csv",
+        "multi_swe_bench_external.csv",
+        "crmarena_external.csv",
+        "audiobench_external.csv",
+        "maniskill_external.csv",
+    }
+)
+
+# Representative benchmarks chosen for the saturation acceleration curve chart.
+# Prefers Epoch-authored <40% FrontierMath Erdős over lagged July OSWorld 2.0 CSV
+# (with osworld_2_external.csv retained as fallback only when frontiermath_erdos.csv is absent).
 REPRESENTATIVE_CURVE_FILES: tuple[tuple[str, str, str], ...] = (
     ("gpqa_diamond.csv", "gpqa_diamond", "GPQA Diamond"),
     ("arc_agi_2_external.csv", "arc_agi_2", "ARC-AGI-2"),
     ("frontiermath_tier_4_v2.csv", "frontiermath_t4_v2", "FrontierMath T4 v2"),
-    ("osworld_2_external.csv", "osworld_2", "OSWorld 2.0"),
+    ("frontiermath_erdos.csv", "frontiermath_erdos", "FrontierMath Erdős"),
+)
+_LEGACY_FALLBACK_CURVE = ("osworld_2_external.csv", "osworld_2", "OSWorld 2.0")
+
+# Curated key Epoch CSVs exposed explicitly (even when absent from benchmark_metadata.csv / edi_scores.csv)
+# so FrontierMath Erdős (<40% true blue ocean) and Math/OS generational anchors always stay live.
+FRONTIER_EXTRA_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("frontiermath_erdos.csv", "epoch_frontiermath_erdos", "FrontierMath Erdős"),
+    ("frontiermath_tiers_1_3_v2.csv", "epoch_frontiermath_t1_3_v2", "FrontierMath T1–3 v2"),
+    ("frontiermath_tier_4_v2.csv", "epoch_frontiermath_t4_v2", "FrontierMath T4 v2"),
+    ("gpqa_diamond.csv", "epoch_gpqa_diamond", "GPQA Diamond"),
+    ("os_world_external.csv", "epoch_osworld_v1", "OSWorld v1"),
 )
 
 # Anchor benchmarks per capability track (percentage-scale CSV filenames)
@@ -64,7 +96,7 @@ TRACK_ANCHORS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "enterprise_knowledge_work",
         "企业知识工作与真实任务",
         "Enterprise Knowledge Work",
-        ("rli_external.csv", "gdpval_external.csv", "gdp_pdf_external.csv", "apex_agents_external.csv"),
+        ("rli_external.csv", "gdpval_external.csv"),
     ),
     (
         "web_gui_agent",
@@ -76,7 +108,7 @@ TRACK_ANCHORS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "context_learning_posttrain",
         "上下文学习与自主后训练",
         "In-Context Learning & Post-Training",
-        ("cl_bench_external.csv", "cl_bench_life_external.csv", "posttrainbench_external.csv"),
+        ("posttrainbench_external.csv", "cl_bench_external.csv", "cl_bench_life_external.csv"),
     ),
     (
         "math_proof_reasoning",
@@ -562,11 +594,17 @@ def parse_epoch_benchmark_zip(
 
         parsed_curves: list[dict[str, Any]] = []
         for fn in sorted(zf.namelist()):
-            if not fn.endswith(".csv") or "/" in fn or fn in (
-                "benchmark_metadata.csv",
-                "model_metadata.csv",
-                "edi_scores.csv",
-                "eci_scores.csv",
+            if (
+                not fn.endswith(".csv")
+                or "/" in fn
+                or fn in EXCLUDED_VENDOR_BENCHMARK_FILES
+                or fn
+                in (
+                    "benchmark_metadata.csv",
+                    "model_metadata.csv",
+                    "edi_scores.csv",
+                    "eci_scores.csv",
+                )
             ):
                 continue
             text = zf.read(fn).decode("utf-8", errors="replace")
@@ -723,7 +761,10 @@ def parse_epoch_benchmark_zip(
 
     # Representative anonymized curves for chart overlay (preserve complete frontier points)
     representative_curves: list[dict[str, Any]] = []
-    for filename, cid, display_name in REPRESENTATIVE_CURVE_FILES:
+    curve_specs = list(REPRESENTATIVE_CURVE_FILES)
+    if "frontiermath_erdos.csv" not in by_file and _LEGACY_FALLBACK_CURVE[0] in by_file:
+        curve_specs.append(_LEGACY_FALLBACK_CURVE)
+    for filename, cid, display_name in curve_specs:
         curve = by_file.get(filename)
         if not curve or curve["scale"] != "pct":
             continue
@@ -744,6 +785,34 @@ def parse_epoch_benchmark_zip(
                 "peak_sota": curve["peak_sota"],
                 "months_50_to_70": curve["months_50_to_70"],
                 "points": curve["frontier_points"],
+            }
+        )
+
+    # Curated key Epoch benchmarks (including Epoch-authored FrontierMath Erdős even without metadata row)
+    frontier_extra_benchmarks: list[dict[str, Any]] = []
+    for fn, fid, disp_name in FRONTIER_EXTRA_SPECS:
+        curve = by_file.get(fn)
+        if not curve or curve["scale"] != "pct":
+            continue
+        meta = meta_by_file.get(fn, {})
+        raw_b = (meta.get("benchmark") or disp_name).strip()
+        edi_rec = edi_by_name.get(raw_b.lower()) or edi_by_name.get(disp_name.lower()) or {}
+        frontier_extra_benchmarks.append(
+            {
+                "id": fid,
+                "file": fn,
+                "name": disp_name,
+                "peak_sota": curve["peak_sota"],
+                "peak_stderr": curve["peak_stderr"],
+                "peak_date": curve["peak_date"],
+                "latest_eval_date": curve["latest_eval_date"],
+                "rows": curve["rows"],
+                "months_50_to_70": curve["months_50_to_70"] if curve["crossing_50_to_70_reliable"] else None,
+                "gain_6m": curve["gain_6m"],
+                "edi": edi_rec.get("edi"),
+                "edi_slope": edi_rec.get("edi_slope"),
+                "durability_band": edi_rec.get("durability_band"),
+                "cost_summary": curve["cost_summary"],
             }
         )
 
@@ -914,6 +983,7 @@ def parse_epoch_benchmark_zip(
             "fast_climbing_unsaturated_count": fast_climbing_unsaturated_count,
         },
         "representative_curves": representative_curves,
+        "frontier_extra_benchmarks": frontier_extra_benchmarks,
         "track_saturation": track_saturation,
         "edi_benchmarks": edi_benchmarks,
         "unsaturated_rising": unsaturated_rising[:12],
@@ -975,6 +1045,7 @@ class EpochBenchmarksScraper:
             "cohorts": [],
             "headline_metrics": {},
             "representative_curves": [],
+            "frontier_extra_benchmarks": [],
             "track_saturation": [],
             "edi_benchmarks": [],
             "unsaturated_rising": [],
