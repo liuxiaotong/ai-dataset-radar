@@ -1,9 +1,11 @@
 name: Generate Weekly Insights
 
 on:
-  # 每周六 10:00（Asia/Shanghai，02:00 UTC）运行一次。
+  # 每周六 10:00（Asia/Shanghai，02:00 UTC）主定时发刊；
+  # 每周六 12:00（Asia/Shanghai，04:00 UTC）仅当当天 10:00 定时失败且有可续跑证据时自动 resume 1 次。
   schedule:
     - cron: "0 2 * * 6"
+    - cron: "0 4 * * 6"
   workflow_dispatch:
     inputs:
       with_recipe:
@@ -69,13 +71,38 @@ jobs:
         id: run_mode
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
           INPUT_WINDOW_START: ${{ inputs.window_start }}
           INPUT_WINDOW_END: ${{ inputs.window_end }}
           INPUT_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
         run: |
           set -euo pipefail
           resume_id="${INPUT_RESUME_RUN_ID//[[:space:]]/}"
-          if [[ -n "${resume_id}" ]]; then
+          if [[ "${EVENT_NAME}" == "schedule" && "${EVENT_SCHEDULE}" == "0 4 * * 6" ]]; then
+            auto_id="$(python3 src/weekly_state.py find-auto-resume \
+              --repo "${GITHUB_REPOSITORY}" \
+              --branch main \
+              --exclude-run-id "${CURRENT_RUN_ID}" || true)"
+            auto_id="${auto_id//[[:space:]]/}"
+            if [[ -n "${auto_id}" && "${auto_id}" =~ ^[0-9]+$ ]]; then
+              echo "is_live=false" >> "$GITHUB_OUTPUT"
+              echo "is_resume=true" >> "$GITHUB_OUTPUT"
+              echo "is_auto_resume=true" >> "$GITHUB_OUTPUT"
+              echo "resume_run_id=${auto_id}" >> "$GITHUB_OUTPUT"
+              echo "skip_run=false" >> "$GITHUB_OUTPUT"
+              echo "Run mode: Saturday 12:00 auto-resume from failed run ${auto_id}"
+            else
+              echo "is_live=false" >> "$GITHUB_OUTPUT"
+              echo "is_resume=false" >> "$GITHUB_OUTPUT"
+              echo "is_auto_resume=true" >> "$GITHUB_OUTPUT"
+              echo "resume_run_id=" >> "$GITHUB_OUTPUT"
+              echo "skip_run=true" >> "$GITHUB_OUTPUT"
+              echo "Run mode: Saturday 12:00 auto-resume check — nothing to resume; skipping cleanly."
+            fi
+          elif [[ -n "${resume_id}" ]]; then
             if [[ ! "${resume_id}" =~ ^[0-9]+$ ]]; then
               echo "::error::resume_run_id must be a numeric workflow run ID, got: ${resume_id}"
               exit 1
@@ -86,21 +113,28 @@ jobs:
             fi
             echo "is_live=false" >> "$GITHUB_OUTPUT"
             echo "is_resume=true" >> "$GITHUB_OUTPUT"
+            echo "is_auto_resume=false" >> "$GITHUB_OUTPUT"
             echo "resume_run_id=${resume_id}" >> "$GITHUB_OUTPUT"
+            echo "skip_run=false" >> "$GITHUB_OUTPUT"
             echo "Run mode: resume (from run ${resume_id}; not live, will not update weekly-insights-state)"
           elif [[ -z "${INPUT_WINDOW_START}" && -z "${INPUT_WINDOW_END}" ]]; then
             echo "is_live=true" >> "$GITHUB_OUTPUT"
             echo "is_resume=false" >> "$GITHUB_OUTPUT"
+            echo "is_auto_resume=false" >> "$GITHUB_OUTPUT"
             echo "resume_run_id=" >> "$GITHUB_OUTPUT"
+            echo "skip_run=false" >> "$GITHUB_OUTPUT"
             echo "Run mode: live"
           else
             echo "is_live=false" >> "$GITHUB_OUTPUT"
             echo "is_resume=false" >> "$GITHUB_OUTPUT"
+            echo "is_auto_resume=false" >> "$GITHUB_OUTPUT"
             echo "resume_run_id=" >> "$GITHUB_OUTPUT"
+            echo "skip_run=false" >> "$GITHUB_OUTPUT"
             echo "Run mode: backfill (${INPUT_WINDOW_START} .. ${INPUT_WINDOW_END})"
           fi
 
       - name: Validate automation secrets
+        if: steps.run_mode.outputs.skip_run != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -116,6 +150,7 @@ jobs:
           echo "Automation secrets and website access verified."
 
       - name: Check out canonical website
+        if: steps.run_mode.outputs.skip_run != 'true'
         uses: actions/checkout@v5
         with:
           repository: liuxiaotong/knowlyr-website
@@ -123,7 +158,36 @@ jobs:
           path: website
           token: ${{ secrets.WEBSITE_PUBLISH_TOKEN }}
 
+      - name: Verify auto-resume is not already published
+        id: check_published
+        if: steps.run_mode.outputs.skip_run != 'true' && steps.run_mode.outputs.is_auto_resume == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          already="$(python3 - "${WEBSITE_DIR}/insights/.issues.json" <<'PY'
+          import json, sys
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          today_bj = (datetime.now(timezone.utc) + timedelta(hours=8)).date().isoformat()
+          p = Path(sys.argv[1])
+          found = False
+          if p.is_file():
+              try:
+                  issues = json.loads(p.read_text(encoding="utf-8"))
+                  if isinstance(issues, list):
+                      found = any(str(i.get("date_end") or "")[:10] == today_bj for i in issues if isinstance(i, dict))
+              except Exception:
+                  found = False
+          print("true" if found else "false")
+          PY
+          )"
+          echo "already_published=${already}" >> "$GITHUB_OUTPUT"
+          if [[ "$already" == "true" ]]; then
+            echo "Today's issue is already published on website main; skipping auto-resume."
+          fi
+
       - name: Set up Python
+        if: steps.run_mode.outputs.skip_run != 'true' && steps.check_published.outputs.already_published != 'true'
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -131,6 +195,7 @@ jobs:
           cache-dependency-path: requirements.txt
 
       - name: Install radar and website dependencies
+        if: steps.run_mode.outputs.skip_run != 'true' && steps.check_published.outputs.already_published != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
@@ -197,7 +262,7 @@ jobs:
           rm -f "${RADAR_DIR}/data/watermarks.json"
 
       - name: Download resume evidence artifact
-        if: steps.run_mode.outputs.is_resume == 'true'
+        if: steps.run_mode.outputs.skip_run != 'true' && steps.check_published.outputs.already_published != 'true' && steps.run_mode.outputs.is_resume == 'true'
         uses: actions/download-artifact@v4
         with:
           name: weekly-insights-${{ steps.run_mode.outputs.resume_run_id }}
@@ -207,13 +272,25 @@ jobs:
 
       - name: Restore resume evidence
         id: restore_resume
-        if: steps.run_mode.outputs.is_resume == 'true'
+        if: steps.run_mode.outputs.skip_run != 'true' && steps.check_published.outputs.already_published != 'true' && steps.run_mode.outputs.is_resume == 'true'
         shell: bash
         run: |
-          set -euo pipefail
+          set +e
           resume_date="$(python3 src/weekly_state.py restore-resume \
             --source "${RUNNER_TEMP}/weekly-resume-in" \
             --data-dir "${RADAR_DIR}/data")"
+          rc=$?
+          set -e
+          if [[ "$rc" -ne 0 ]]; then
+            if [[ "${{ steps.run_mode.outputs.is_auto_resume }}" == "true" ]]; then
+              echo "Auto-resume evidence from run ${{ steps.run_mode.outputs.resume_run_id }} does not contain resumable scan outputs (exit=${rc}); skipping."
+              echo "resumable=false" >> "$GITHUB_OUTPUT"
+              echo "resume_date=" >> "$GITHUB_OUTPUT"
+              echo "is_backfill=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit "$rc"
+          fi
           is_backfill="$(python3 - "${RADAR_DIR}/data/reports/${resume_date}/intel_report_${resume_date}.json" <<'PY'
           import json, sys
           from pathlib import Path
@@ -228,11 +305,13 @@ jobs:
           print("true" if val else "false")
           PY
           )"
+          echo "resumable=true" >> "$GITHUB_OUTPUT"
           echo "resume_date=${resume_date}" >> "$GITHUB_OUTPUT"
           echo "is_backfill=${is_backfill}" >> "$GITHUB_OUTPUT"
           echo "Restored resume evidence for ${resume_date} (is_backfill=${is_backfill}) from run ${{ steps.run_mode.outputs.resume_run_id }}."
 
       - name: Generate and open the website PR
+        if: steps.run_mode.outputs.skip_run != 'true' && steps.check_published.outputs.already_published != 'true' && (steps.run_mode.outputs.is_resume != 'true' || steps.restore_resume.outputs.resumable == 'true')
         env:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
@@ -257,7 +336,7 @@ jobs:
           bash run_weekly.sh "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/weekly-run.log"
 
       - name: Stage live scan state for next run
-        if: success() && (steps.run_mode.outputs.is_live == 'true' || (steps.run_mode.outputs.is_resume == 'true' && steps.restore_resume.outputs.is_backfill != 'true'))
+        if: success() && steps.run_mode.outputs.skip_run != 'true' && steps.check_published.outputs.already_published != 'true' && (steps.run_mode.outputs.is_live == 'true' || (steps.run_mode.outputs.is_resume == 'true' && steps.restore_resume.outputs.resumable == 'true' && steps.restore_resume.outputs.is_backfill != 'true'))
         shell: bash
         run: |
           set -euo pipefail
@@ -267,7 +346,7 @@ jobs:
             --dest "${RUNNER_TEMP}/weekly-state-out"
 
       - name: Upload live scan state
-        if: success() && (steps.run_mode.outputs.is_live == 'true' || (steps.run_mode.outputs.is_resume == 'true' && steps.restore_resume.outputs.is_backfill != 'true'))
+        if: success() && steps.run_mode.outputs.skip_run != 'true' && steps.check_published.outputs.already_published != 'true' && (steps.run_mode.outputs.is_live == 'true' || (steps.run_mode.outputs.is_resume == 'true' && steps.restore_resume.outputs.resumable == 'true' && steps.restore_resume.outputs.is_backfill != 'true'))
         uses: actions/upload-artifact@v4
         with:
           name: weekly-insights-state
@@ -276,7 +355,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload generation evidence
-        if: always()
+        if: always() && steps.run_mode.outputs.skip_run != 'true' && steps.check_published.outputs.already_published != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: weekly-insights-${{ github.run_id }}
@@ -293,6 +372,7 @@ jobs:
             data/reports/**/verify_feedback.txt
             data/reports/**/verify_initial_feedback.txt
             data/reports/**/verify_duplicate_warnings.txt
+            data/reports/**/verify_soft_warnings.txt
             data/reports/**/translate_en.log
             data/reports/**/scan_degrade_reasons.txt
             data/reports/**/alerts.json

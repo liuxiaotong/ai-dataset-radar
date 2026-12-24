@@ -39,21 +39,21 @@ STALE_H2_CUTOFF_DATE = "2026-07-01"
 
 SCOPE_NOTE = {
     "zh": (
-        "基于公开、可复现的评测数据源持续追踪（Epoch AI、Every Eval Ever、SWE-bench、ARC Prize、LiveBench 2.0、"
+        "基于公开、可复现的评测数据源持续追踪（Epoch AI、Every Eval Ever、SWE-bench、SWE-rebench V2、ARC Prize、LiveBench 2.0、"
         "Sierra τ-bench / τ-Voice v2、LMArena Agent、Terminal-Bench、OSWorld-V2、KernelBench 与 CyberGym / CyberBinGym），"
         "并结合匿名聚合的行业公开招聘与专家任务市场统计；各基准原始题库与评测规则遵循其原主办方许可条款。"
         "全口径采用统一 70% 饱和线，50%→70% 耗时经标准误过滤（stderr ≤ 5% 且跨线幅度 ≥ 1.5σ）并合并 2023–2024 队列"
         "（仅统计截至观测日已跨线基准，近期队列存在右删失效应）。"
-        "公开基准饱和速度反映公开评测集的区分度衰减，不等同于真实专有任务的复杂度，且单次 pass^1 过 70% 不等同于连续 pass^4 生产可用。"
+        "公开基准饱和速度反映公开评测集的区分度衰减，不等同于真实专有任务的复杂度，且单次 pass¹ 过 70% 不等同于连续 pass⁴ 生产可用。"
     ),
     "en": (
-        "Continuously compiled from public, reproducible evaluation feeds (Epoch AI, Every Eval Ever, SWE-bench, ARC Prize, "
+        "Continuously compiled from public, reproducible evaluation feeds (Epoch AI, Every Eval Ever, SWE-bench, SWE-rebench V2, ARC Prize, "
         "LiveBench 2.0, Sierra τ-bench / τ-Voice v2, LMArena Agent, Terminal-Bench, OSWorld-V2, KernelBench, and CyberGym / "
         "CyberBinGym) alongside anonymized public hiring and specialist market statistics; underlying benchmark datasets remain "
         "governed by their respective upstream licenses. Panels reference a unified 70% saturation threshold, filtering 50%→70% "
         "crossings at stderr ≤ 5% and ≥ 1.5σ step size with 2023–2024 merged (covering only benchmarks reaching 70% by the "
         "observation date; recent cohorts are subject to right-censoring). Public benchmark compression reflects test-set "
-        "headroom rather than real-world task difficulty, and single-trial pass^1 ≥ 70% does not imply pass^4 operational reliability."
+        "headroom rather than real-world task difficulty, and single-trial pass¹ ≥ 70% does not imply pass⁴ operational reliability."
     ),
 }
 
@@ -340,12 +340,12 @@ def _build_slope_sota_quadrant(
         "methodology_note_zh": (
             f"横轴为最新公开 SOTA（%），竖向参考线为 40% / 60% / 70%（统一 70% 饱和线）；"
             f"纵轴为 Epoch AI 4PL IRT 能力斜率，水平虚线与下方卡片统一三档口径（<0.10 低斜率·缓升 / 0.10–0.20 中斜率·稳步爬坡 / ≥0.20 高斜率·加速）；"
-            f"水平误差棒仅对上游报告标准误的 {se_reported_count}/{len(points)} 项基准绘制 ±1 SE（或 95% CI），带 * 灰点表示缺 2026 H2 旗舰待复测。"
+            f"水平误差棒对重点标注基准中上游报告标准误者绘制 ±1 SE（或 95% CI）（全集 {len(points)} 项中共 {se_reported_count} 项报告标准误），带 * 灰点表示缺 2026 H2 旗舰待复测。"
         ),
         "methodology_note_en": (
             f"X-axis: latest public SOTA (%) with 40% / 60% / 70% (unified 70% saturation threshold) reference lines. "
             f"Y-axis: Epoch AI 4PL IRT capability slope with unified three-tier bands (<0.10 Low-Slope, Gradual / 0.10–0.20 Moderate Slope / ≥0.20 High-Slope Rise) aligned with cards below. "
-            f"Whiskers show ±1 SE (or 95% CI) for the {se_reported_count}/{len(points)} benchmarks reporting upstream error bars; muted * points denote missing 2026 H2 flagships (pending retest)."
+            f"Whiskers show ±1 SE (or 95% CI) for featured benchmarks reporting upstream error bars ({se_reported_count}/{len(points)} overall report SE); muted * points denote missing 2026 H2 flagships (pending retest)."
         ),
         "points": points,
     }
@@ -810,6 +810,117 @@ def _compact_frontier_points(points: Any, max_points: int = 24) -> list[list[Any
     return [list(points[i]) for i in idxs if isinstance(points[i], (list, tuple)) and len(points[i]) == 2]
 
 
+def _extract_source_timestamps(data: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """Extract canonical real-fetch timestamp fields from a collector payload."""
+    if not isinstance(data, Mapping):
+        return {
+            "last_success_date": None,
+            "as_of": None,
+            "fetched_at": None,
+        }
+    status = str(data.get("status") or "unavailable")
+    if status == "unavailable":
+        last_ok = data.get("last_success_date")
+        as_of = data.get("as_of")
+    else:
+        last_ok = (
+            data.get("last_success_date")
+            or data.get("as_of")
+            or data.get("snapshot_date")
+        )
+        as_of = data.get("as_of") or last_ok
+    last_ok_str = str(last_ok)[:10] if last_ok else None
+    as_of_str = str(as_of)[:10] if as_of else None
+    fetched_at = data.get("fetched_at") or (
+        f"{last_ok_str}T00:00:00+00:00" if last_ok_str else None
+    )
+    out: dict[str, Any] = {
+        "last_success_date": last_ok_str,
+        "as_of": as_of_str,
+        "fetched_at": str(fetched_at) if fetched_at else None,
+    }
+    if data.get("fallback_attempt_date"):
+        out["fallback_attempt_date"] = str(data["fallback_attempt_date"])[:10]
+    return out
+
+
+def _build_source_health_block(
+    *,
+    snapshot_date: str,
+    benchmark_sources: Mapping[str, Optional[Mapping[str, Any]]],
+    demand_sources: Mapping[str, Optional[Mapping[str, Any]]],
+) -> dict[str, Any]:
+    """Assemble backward-compatible per-source freshness & degradation summary."""
+    sources_map: dict[str, dict[str, Any]] = {}
+    degraded: list[dict[str, Any]] = []
+    unavailable: list[str] = []
+    ok_dates: list[str] = []
+    bench_ok = 0
+    total_ok = 0
+
+    all_entries: list[tuple[str, bool, Optional[Mapping[str, Any]]]] = [
+        *((k, True, v) for k, v in benchmark_sources.items()),
+        *((k, False, v) for k, v in demand_sources.items()),
+    ]
+    configured_total = 0
+    configured_bench = 0
+    for sid, is_bench, payload in all_entries:
+        if payload is None:
+            continue
+        configured_total += 1
+        if is_bench:
+            configured_bench += 1
+        status = str(payload.get("status") or "unavailable")
+        is_stale = bool(payload.get("is_stale_fallback", False)) or status == "degraded_fallback"
+        reason = str(payload.get("degrade_reason") or "")
+        ts = _extract_source_timestamps(payload)
+        entry = {
+            "status": status,
+            "is_stale_fallback": is_stale,
+            "degrade_reason": reason,
+            "last_success_date": ts["last_success_date"],
+            "as_of": ts["as_of"],
+            "fetched_at": ts["fetched_at"],
+            "latest_eval_date": payload.get("latest_eval_date"),
+        }
+        if ts.get("fallback_attempt_date"):
+            entry["fallback_attempt_date"] = ts["fallback_attempt_date"]
+        sources_map[sid] = entry
+
+        if ts["last_success_date"]:
+            ok_dates.append(ts["last_success_date"])
+        if status == "ok" and not is_stale:
+            total_ok += 1
+            if is_bench:
+                bench_ok += 1
+        elif status == "partial" and not is_stale:
+            total_ok += 1
+        elif is_stale:
+            degraded.append(
+                {
+                    "source": sid,
+                    "status": status,
+                    "last_success_date": ts["last_success_date"],
+                    "as_of": ts["as_of"],
+                    "degrade_reason": reason,
+                }
+            )
+        else:
+            unavailable.append(sid)
+
+    return {
+        "snapshot_date": snapshot_date,
+        "sources_total": configured_total,
+        "sources_ok_count": total_ok,
+        "benchmark_sources_total": configured_bench,
+        "benchmark_sources_ok_count": bench_ok,
+        "degraded_sources": degraded,
+        "unavailable_sources": unavailable,
+        "oldest_source_date": min(ok_dates) if ok_dates else None,
+        "sources": sources_map,
+    }
+
+
 def _build_p1_benchmarks_block(
     *,
     eee_data: Optional[Mapping[str, Any]],
@@ -828,10 +939,12 @@ def _build_p1_benchmarks_block(
     if isinstance(eee_data, Mapping):
         if _is_active(eee_data):
             active_count += 1
+        eee_ts = _extract_source_timestamps(eee_data)
         sources["every_eval_ever"] = {
             "status": eee_data.get("status", "unavailable"),
             "is_stale_fallback": bool(eee_data.get("is_stale_fallback", False)),
             "degrade_reason": str(eee_data.get("degrade_reason") or ""),
+            **eee_ts,
             "source_attribution": "Every Eval Ever (CC BY 4.0)",
             "license": "CC BY 4.0",
             "source_url": eee_data.get("source_url") or "https://huggingface.co/datasets/evaleval/card_backend",
@@ -851,10 +964,12 @@ def _build_p1_benchmarks_block(
     if isinstance(arc_prize_data, Mapping):
         if _is_active(arc_prize_data):
             active_count += 1
+        arc_ts = _extract_source_timestamps(arc_prize_data)
         sources["arc_prize"] = {
             "status": arc_prize_data.get("status", "unavailable"),
             "is_stale_fallback": bool(arc_prize_data.get("is_stale_fallback", False)),
             "degrade_reason": str(arc_prize_data.get("degrade_reason") or ""),
+            **arc_ts,
             "source_attribution": arc_prize_data.get("source_attribution") or "ARC Prize Foundation (Public JSON)",
             "source_url": arc_prize_data.get("source_url") or "https://arcprize.org/leaderboard",
             "latest_eval_date": arc_prize_data.get("latest_eval_date"),
@@ -876,10 +991,12 @@ def _build_p1_benchmarks_block(
     if isinstance(livebench_data, Mapping):
         if _is_active(livebench_data):
             active_count += 1
+        lb_ts = _extract_source_timestamps(livebench_data)
         sources["livebench_v2"] = {
             "status": livebench_data.get("status", "unavailable"),
             "is_stale_fallback": bool(livebench_data.get("is_stale_fallback", False)),
             "degrade_reason": str(livebench_data.get("degrade_reason") or ""),
+            **lb_ts,
             "source_attribution": livebench_data.get("source_attribution") or "LiveBench 2.0 (livebench.ai)",
             "source_url": livebench_data.get("source_url") or "https://livebench.ai/",
             "latest_release_id": livebench_data.get("latest_release_id"),
@@ -899,10 +1016,12 @@ def _build_p1_benchmarks_block(
     if isinstance(tau_bench_data, Mapping):
         if _is_active(tau_bench_data):
             active_count += 1
+        tau_ts = _extract_source_timestamps(tau_bench_data)
         sources["tau_bench"] = {
             "status": tau_bench_data.get("status", "unavailable"),
             "is_stale_fallback": bool(tau_bench_data.get("is_stale_fallback", False)),
             "degrade_reason": str(tau_bench_data.get("degrade_reason") or ""),
+            **tau_ts,
             "source_attribution": tau_bench_data.get("source_attribution") or "Sierra τ-bench Public Submissions (MIT)",
             "source_url": tau_bench_data.get("source_url") or "https://taubench.com/",
             "latest_eval_date": tau_bench_data.get("latest_eval_date"),
@@ -922,6 +1041,7 @@ def _build_p1_benchmarks_block(
     if isinstance(lmarena_data, Mapping):
         if _is_active(lmarena_data):
             active_count += 1
+        lma_ts = _extract_source_timestamps(lmarena_data)
         # Keep only non-Elo Agent slope reference in primary snapshot view
         agent_tracks = [
             {
@@ -935,6 +1055,7 @@ def _build_p1_benchmarks_block(
             "status": lmarena_data.get("status", "unavailable"),
             "is_stale_fallback": bool(lmarena_data.get("is_stale_fallback", False)),
             "degrade_reason": str(lmarena_data.get("degrade_reason") or ""),
+            **lma_ts,
             "source_attribution": lmarena_data.get("source_attribution")
             or "LMArena Public Leaderboard Dataset (CC BY 4.0)",
             "source_url": lmarena_data.get("source_url")
@@ -2081,14 +2202,17 @@ def _build_saturation_quadrants(
             if tid == "tau_voice_banking_knowledge" and has_v2_bk:
                 continue
             # When single-model τ³-Banking is present alongside a custom-system score, keep single-model in
-            # climbing and clearly label the >=70% custom-system record in the retreat pool
+            # climbing and clearly label the >=70% custom-system record in the retreat pool.
+            # Custom-system records MUST NOT inherit single-model pass⁴ consistency_decay.
             t_name = str(t.get("name") or "")
+            is_custom_system_tau3 = False
             if tid == "tau3_banking_knowledge" and has_t3_sm:
                 if float(t.get("peak_sota") or 0.0) < SATURATION_THRESHOLD_PCT:
                     continue
                 t_name = "τ³ Banking Knowledge (Custom System)"
+                is_custom_system_tau3 = True
             t_zh, t_en, dkey = tau_track_labels[tid]
-            t_decay = t.get("consistency_decay") or decay_map.get(tid)
+            t_decay = None if is_custom_system_tau3 else (t.get("consistency_decay") or decay_map.get(tid))
             _add_pct_item(
                 item_id=tid,
                 name=t_name,
@@ -2281,7 +2405,7 @@ def build_halflife_snapshot(
 
     if p3_sources_present:
         src_attr = (
-            "Epoch AI (CC BY 4.0), SWE-bench, Every Eval Ever (CC BY 4.0), ARC Prize, LiveBench 2.0, "
+            "Epoch AI (CC BY 4.0), SWE-bench, SWE-rebench V2, Every Eval Ever (CC BY 4.0), ARC Prize, LiveBench 2.0, "
             "Sierra τ-bench / τ-Voice v2 (MIT), LMArena Agent, Terminal-Bench (Apache 2.0), "
             "OSWorld-V2 (Apache 2.0), KernelBench (MIT) & CyberGym (Apache 2.0)"
         )
@@ -2304,10 +2428,12 @@ def build_halflife_snapshot(
             c["q3_months_50_to_70"] = round(qs[2], 1)
         enriched_cohorts.append(c)
 
+    epoch_ts = _extract_source_timestamps(epoch)
     benchmark_block = {
         "status": epoch.get("status", "unavailable"),
         "is_stale_fallback": bool(epoch.get("is_stale_fallback", False)),
         "degrade_reason": str(epoch.get("degrade_reason") or ""),
+        **epoch_ts,
         "source_attribution": src_attr,
         "source_urls": source_urls,
         "latest_eval_date": latest_eval_date,
@@ -2390,12 +2516,35 @@ def build_halflife_snapshot(
     )
     demand_highlights = _build_demand_highlights(ats, marketplace)
 
+    source_health = _build_source_health_block(
+        snapshot_date=as_of,
+        benchmark_sources={
+            "epoch_ai": epoch_data,
+            "swebench": swebench_data,
+            "every_eval_ever": eee_data,
+            "arc_prize": arc_prize_data,
+            "livebench_v2": livebench_data,
+            "tau_bench": tau_bench_data,
+            "lmarena": lmarena_data,
+            "terminal_bench": terminal_bench_data,
+            "osworld_v2": osworld_v2_data,
+            "kernelbench": kernelbench_data,
+            "cybergym": cybergym_data,
+            "generational_anchors": generational_anchors_data,
+        },
+        demand_sources={
+            "ats": ats_data,
+            "expert_marketplace": marketplace_data,
+        },
+    )
+
     snapshot = {
         "schema_version": SCHEMA_VERSION,
         "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "snapshot_date": as_of,
         "scope_note": dict(SCOPE_NOTE),
+        "source_health": source_health,
         "benchmark_saturation": benchmark_block,
         "p1_benchmarks": p1_benchmarks,
         "p3_benchmarks": p3_benchmarks,

@@ -39,6 +39,28 @@ def today_iso(snapshot_date: Optional[str] = None) -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
+def now_utc_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def stamp_source_fetch_success(
+    payload: dict[str, Any],
+    snapshot_date: str,
+    *,
+    fetched_at: Optional[str] = None,
+) -> dict[str, Any]:
+    """Attach canonical live-fetch timestamp fields to a freshly fetched source payload."""
+    as_of = today_iso(snapshot_date)
+    ts = fetched_at or now_utc_iso()
+    payload["snapshot_date"] = as_of
+    payload["as_of"] = as_of
+    payload["last_success_date"] = as_of
+    payload["fetched_at"] = ts
+    payload["is_stale_fallback"] = False
+    return payload
+
+
 def parse_iso_date(raw: Any) -> Optional[str]:
     """Extract a validated ``YYYY-MM-DD`` string from ISO timestamps, strings, or compact dates."""
     if raw is None:
@@ -286,16 +308,35 @@ def load_json_cache(
     reason: str,
     snapshot_date: str,
 ) -> Optional[dict[str, Any]]:
-    """Load a cached ``*_last_ok.json`` payload and annotate it as degraded fallback."""
+    """Load a cached ``*_last_ok.json`` payload and annotate it as degraded fallback.
+
+    Preserves the cached payload's original ``last_success_date`` / ``as_of`` /
+    ``fetched_at`` / ``snapshot_date`` so stale cached data is never disguised as
+    having been fetched today.
+    """
     if not cache_path.is_file():
         return None
     try:
         cached = json.loads(cache_path.read_text(encoding="utf-8"))
         if isinstance(cached, dict) and cached.get(required_key):
+            orig_date = (
+                parse_iso_date(cached.get("last_success_date"))
+                or parse_iso_date(cached.get("as_of"))
+                or parse_iso_date(cached.get("snapshot_date"))
+            )
+            orig_fetched_at = cached.get("fetched_at") or (
+                f"{orig_date}T00:00:00+00:00" if orig_date else None
+            )
             cached["status"] = "degraded_fallback"
             cached["is_stale_fallback"] = True
             cached["degrade_reason"] = reason
-            cached["snapshot_date"] = snapshot_date
+            if orig_date:
+                cached["last_success_date"] = orig_date
+                cached["as_of"] = orig_date
+                cached["snapshot_date"] = orig_date
+            if orig_fetched_at:
+                cached["fetched_at"] = orig_fetched_at
+            cached["fallback_attempt_date"] = today_iso(snapshot_date)
             return cached
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("Failed to read cache %s: %s", cache_path, exc)
@@ -303,7 +344,20 @@ def load_json_cache(
 
 
 def save_json_cache(cache_path: Path, payload: Mapping[str, Any]) -> None:
-    """Persist a successful collector payload to ``data/cache/*_last_ok.json``."""
+    """Persist a successful collector payload to ``data/cache/*_last_ok.json``.
+
+    Refuses to overwrite the cache when ``payload`` is degraded, unavailable,
+    or marked as ``is_stale_fallback`` so failed runs never pollute prior caches.
+    """
+    if isinstance(payload, Mapping) and "status" in payload:
+        if payload.get("status") != "ok" or bool(payload.get("is_stale_fallback")):
+            logger.debug(
+                "Skipping cache write for %s (status=%s, is_stale_fallback=%s)",
+                cache_path,
+                payload.get("status"),
+                payload.get("is_stale_fallback"),
+            )
+            return
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(

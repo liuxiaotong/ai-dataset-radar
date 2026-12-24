@@ -35,10 +35,13 @@ LIVE_PREVIOUS_WEEK_SOURCE=""
 OPEN_PRS_CACHE=""
 SCAN_RETRIED=false
 VERIFY_RETRIED=false
+DRAFT_PR=false
+PR_NEEDS_HUMAN=false
 
 # ── 解析参数 ──
 SKIP_SCAN=false
 SKIP_DEPLOY=false
+SKIP_PROBE=false
 WITH_RECIPE=false
 AUTO_MERGE=true
 WINDOW_START=""
@@ -50,6 +53,7 @@ for arg in "$@"; do
   case $arg in
     --skip-scan)   SKIP_SCAN=true ;;
     --skip-deploy) SKIP_DEPLOY=true ;;
+    --skip-probe)  SKIP_PROBE=true ;;
     --with-recipe) WITH_RECIPE=true ;;
     --no-auto-merge) AUTO_MERGE=false ;;
     --window-start=*) WINDOW_START="${arg#*=}" ;;
@@ -85,6 +89,7 @@ REPORT_JSON="$REPORTS/intel_report_${DATE}.json"
 SCAN_DEGRADE_FILE="$REPORTS/scan_degrade_reasons.txt"
 VERIFY_INITIAL_FEEDBACK="$REPORTS/verify_initial_feedback.txt"
 VERIFY_WARNINGS="$REPORTS/verify_duplicate_warnings.txt"
+VERIFY_SOFT_WARNINGS="$REPORTS/verify_soft_warnings.txt"
 PR_REVIEW_SUMMARY="$REPORTS/pr_review_summary.json"
 
 # ── 加载 .env ──
@@ -362,9 +367,7 @@ publish_via_pr() {
     "llms-full.txt"
     "llms-manifest.json"
   )
-  if [ -f "$WEBSITE_DIR/insights/.halflife_snapshot.json" ]; then
-    files+=("insights/.halflife_snapshot.json")
-  fi
+  # 周刊流水线绝不覆写官网 insights/.halflife_snapshot.json（观测台独立由 refresh-observatory.yml 维护）
 
   cleanup_publish_dir() {
     git -C "$WEBSITE_DIR" worktree remove --force "$publish_dir" >/dev/null 2>&1 || rm -rf "$publish_dir"
@@ -395,10 +398,13 @@ publish_via_pr() {
   local website_pytest_log="$REPORTS/website_pytest.log"
   rm -f "$website_pytest_log"
   if [ -d "$publish_dir/tests" ]; then
-    echo "  → 运行官网 CI 测试预检（python -m pytest -q tests）..."
+    echo "  → 运行官网 CI 预检（build.py --no-fetch --full && pytest -q tests）..."
     set +e
     (
       cd "$publish_dir" && \
+      if [ -f "scripts/build.py" ]; then
+        "$PYTHON_BRIEF" scripts/build.py --no-fetch --full
+      fi && \
       "$PYTHON_BRIEF" -m pytest -q tests
     ) > "$website_pytest_log" 2>&1
     website_pytest_exit=$?
@@ -465,6 +471,8 @@ publish_via_pr() {
         --website-pytest-log "$website_pytest_log" \
         --website-pytest-exit "$website_pytest_exit" \
         --duplicate-warnings-file "$VERIFY_WARNINGS" \
+        --soft-warnings-file "$VERIFY_SOFT_WARNINGS" \
+        --is-draft "$DRAFT_PR" \
         --summary-out "$PR_REVIEW_SUMMARY" 2>/dev/null || true
     )"
   fi
@@ -511,13 +519,26 @@ EOF
   fi
 
   local pr_url
+  local pr_create_args=(
+    --base main
+    --head "$publish_branch"
+    --title "前沿洞察 ${week}：${title}"
+    --body "$pr_body"
+  )
+  if [ "$DRAFT_PR" = true ]; then
+    AUTO_MERGE=false
+    pr_create_args+=(--draft)
+  fi
+  if [ "$PR_NEEDS_HUMAN" = true ]; then
+    gh label create needs-human \
+      --repo "$WEBSITE_REPO" \
+      --color d93f0b \
+      --description "Requires manual review before merge" >/dev/null 2>&1 || true
+    pr_create_args+=(--label needs-human)
+  fi
   pr_url="$(
     cd "$publish_dir" && \
-    gh pr create \
-      --base main \
-      --head "$publish_branch" \
-      --title "前沿洞察 ${week}：${title}" \
-      --body "$pr_body"
+    gh pr create "${pr_create_args[@]}"
   )" || fail "创建 PR 失败"
   echo "  PR: $pr_url"
 
@@ -592,6 +613,15 @@ echo "  前沿洞察周刊生成 — $DATE"
 echo "═══════════════════════════════════════════════════"
 
 # ══════════════════════════════════════════════════════
+# Step 0: Sentinel Codex 发刊前 10-token 轻探针（失败 5 秒快返，避免白跑 10-12 分钟扫描）
+# ══════════════════════════════════════════════════════
+if [ "$SKIP_SCAN" = false ] && [ "$SKIP_PROBE" = false ]; then
+  step 0 "Sentinel Codex 发刊前轻探针（10 tokens / 5s 超时）"
+  "$VENV/python" "$RADAR_DIR/analyze_insights.py" --probe --probe-timeout 5 \
+    || fail "Sentinel Codex 轻探针失败，已中止本次运行（未执行耗时的 Radar 扫描）"
+fi
+
+# ══════════════════════════════════════════════════════
 # Step 1: Radar 扫描 + DataRecipe
 # ══════════════════════════════════════════════════════
 if [ "$SKIP_SCAN" = true ]; then
@@ -655,6 +685,13 @@ else
   if [ ${#AUTO_DEGRADE_ARGS[@]} -gt 0 ]; then
     SCAN_ARGS+=("${AUTO_DEGRADE_ARGS[@]}")
   fi
+  # 周刊扫描只读官网 main 最新观测台快照用于写稿提示，不再重复抓 14 源或覆写官网快照
+  WEBSITE_SNAPSHOT_FILE="$WEBSITE_DIR/insights/.halflife_snapshot.json"
+  if [ -f "$WEBSITE_SNAPSHOT_FILE" ]; then
+    SCAN_ARGS+=(--halflife-snapshot-file "$WEBSITE_SNAPSHOT_FILE")
+  else
+    SCAN_ARGS+=(--no-benchmarks --no-ats --no-marketplace)
+  fi
   if [ "$WITH_RECIPE" = true ]; then
     SCAN_ARGS+=(--recipe --recipe-limit 5)
   fi
@@ -693,6 +730,11 @@ else
         RETRY_SCAN_ARGS=(--days 7 --json)
       fi
       RETRY_SCAN_ARGS+=("${AUTO_DEGRADE_ARGS[@]}")
+      if [ -f "$WEBSITE_DIR/insights/.halflife_snapshot.json" ]; then
+        RETRY_SCAN_ARGS+=(--halflife-snapshot-file "$WEBSITE_DIR/insights/.halflife_snapshot.json")
+      else
+        RETRY_SCAN_ARGS+=(--no-benchmarks --no-ats --no-marketplace)
+      fi
       if [ "$WITH_RECIPE" = true ]; then
         RETRY_SCAN_ARGS+=(--recipe --recipe-limit 5)
       fi
@@ -791,12 +833,14 @@ else
 fi
 
 # ══════════════════════════════════════════════════════
-# Step 2.5: 成稿确定性质量核对（失败带报错重试 1 次，仍失败阻断发刊）
+# Step 2.5: 成稿确定性质量核对（硬红线仍阻断；重试后仅剩软告警开 Draft PR + needs-human）
 # ══════════════════════════════════════════════════════
 step 2.5 "确定性核对洞察正文"
 VERIFY_FEEDBACK="$REPORTS/verify_feedback.txt"
 VERIFY_RETRIED=false
-rm -f "$VERIFY_FEEDBACK" "$VERIFY_INITIAL_FEEDBACK" "$VERIFY_WARNINGS" \
+DRAFT_PR=false
+PR_NEEDS_HUMAN=false
+rm -f "$VERIFY_FEEDBACK" "$VERIFY_INITIAL_FEEDBACK" "$VERIFY_WARNINGS" "$VERIFY_SOFT_WARNINGS" \
   "$REPORTS/insights_analysis.retry.log" "$REPORTS/verify_insights.log" "$REPORTS/verify_insights.retry.log"
 if ! "$VENV/python" "$RADAR_DIR/verify_insights.py" \
   --date "$DATE" \
@@ -820,15 +864,29 @@ if ! "$VENV/python" "$RADAR_DIR/verify_insights.py" \
     --feedback-file "$VERIFY_FEEDBACK" \
     2>&1 | tee "$REPORTS/insights_analysis.retry.log"
 
+  set +e
   "$VENV/python" "$RADAR_DIR/verify_insights.py" \
     --date "$DATE" \
     --radar-dir "$RADAR_DIR" \
     --website-dir "$WEBSITE_DIR" \
     --feedback-out "$VERIFY_FEEDBACK" \
     --warnings-out "$VERIFY_WARNINGS" \
-    2>&1 | tee "$REPORTS/verify_insights.retry.log" \
-    || fail "洞察正文确定性核对重试后仍未通过，已阻止生成页面和创建 PR"
-  echo -e "${GREEN}✓ 重试后洞察正文核对通过${NC}"
+    --allow-soft-warnings \
+    --soft-warnings-out "$VERIFY_SOFT_WARNINGS" \
+    2>&1 | tee "$REPORTS/verify_insights.retry.log"
+  VERIFY_RETRY_RC=${PIPESTATUS[0]}
+  set -e
+
+  if [ "$VERIFY_RETRY_RC" -eq 0 ]; then
+    echo -e "${GREEN}✓ 重试后洞察正文核对通过${NC}"
+  elif [ "$VERIFY_RETRY_RC" -eq 3 ]; then
+    DRAFT_PR=true
+    PR_NEEDS_HUMAN=true
+    AUTO_MERGE=false
+    warn "重试后无硬红线，仅剩软告警；将继续生成页面并创建 Draft PR + needs-human（绝不自动合并）"
+  else
+    fail "洞察正文确定性核对重试后仍存在硬红线问题（exit=${VERIFY_RETRY_RC}），已阻止生成页面和创建 PR"
+  fi
 fi
 
 # ══════════════════════════════════════════════════════
@@ -911,11 +969,26 @@ fi
 # 统一标题分隔符：全角｜→ 半角 |（generate_brief.py 按半角解析）
 TITLE_NORM=$(echo "$TITLE" | sed 's/｜/ | /g')
 
+# 防止历史 resume 产物中的 halflife_snapshot.json 让 generate_brief.py 覆写官网快照
+SNAPSHOT_BEFORE_BRIEF=""
+if [ -f "$WEBSITE_DIR/insights/.halflife_snapshot.json" ]; then
+  SNAPSHOT_BEFORE_BRIEF="$(mktemp "${TMPDIR:-/tmp}/knowlyr-snapshot-keep.XXXXXX")"
+  cp "$WEBSITE_DIR/insights/.halflife_snapshot.json" "$SNAPSHOT_BEFORE_BRIEF"
+fi
+
 "$PYTHON_BRIEF" scripts/generate_brief.py \
   --date "$DATE" \
   --week "$WEEK" \
   --title "$TITLE_NORM" \
   --radar-data "$RADAR_DIR/data/reports"
+
+if [ -n "$SNAPSHOT_BEFORE_BRIEF" ] && [ -f "$SNAPSHOT_BEFORE_BRIEF" ]; then
+  if ! cmp -s "$SNAPSHOT_BEFORE_BRIEF" "$WEBSITE_DIR/insights/.halflife_snapshot.json" 2>/dev/null; then
+    cp "$SNAPSHOT_BEFORE_BRIEF" "$WEBSITE_DIR/insights/.halflife_snapshot.json"
+    warn "已恢复官网 insights/.halflife_snapshot.json（周刊流程禁止覆写观测台快照）"
+  fi
+  rm -f "$SNAPSHOT_BEFORE_BRIEF"
+fi
 
 echo -e "${GREEN}✓ 页面生成完成${NC}"
 

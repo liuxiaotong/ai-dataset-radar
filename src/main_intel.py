@@ -1944,9 +1944,36 @@ async def async_main(args):
         window, is_backfill = _resolve_scan_window(args)
         date_str = window.end.isoformat() if window is not None else datetime.now().strftime("%Y-%m-%d")
 
-        # P0 + P1 Half-Life Observatory collectors (zero API keys; graceful fallback on failure)
+        # P0 + P1 Half-Life Observatory collectors (zero API keys; graceful fallback on failure).
+        # When --halflife-snapshot-file is supplied (weekly pipeline decoupled mode), read the
+        # canonical website snapshot read-only for the insights prompt without scraping or writing
+        # a replacement halflife_snapshot.json.
+        readonly_halflife_path = getattr(args, "halflife_snapshot_file", None)
+        readonly_halflife_snapshot = None
+        if readonly_halflife_path:
+            hl_src = Path(readonly_halflife_path)
+            if hl_src.is_file():
+                try:
+                    loaded_hl = json.loads(hl_src.read_text(encoding="utf-8"))
+                    if isinstance(loaded_hl, dict):
+                        readonly_halflife_snapshot = loaded_hl
+                        logger.info(
+                            "只读加载官网观测台快照（不采集、不覆写）: %s (snapshot_date=%s)",
+                            hl_src,
+                            loaded_hl.get("snapshot_date"),
+                        )
+                except (OSError, json.JSONDecodeError) as exc:
+                    logger.warning("读取只读观测台快照失败 (%s): %s", hl_src, exc)
+            else:
+                logger.warning("指定的只读观测台快照不存在: %s", hl_src)
+
+        decoupled_halflife = bool(readonly_halflife_path)
         bench_cfg = config.get("benchmark_saturation", {}) or {}
-        bench_enabled = not getattr(args, "no_benchmarks", False) and bool(bench_cfg.get("enabled", True))
+        bench_enabled = (
+            not decoupled_halflife
+            and not getattr(args, "no_benchmarks", False)
+            and bool(bench_cfg.get("enabled", True))
+        )
         epoch_scraper = (
             EpochBenchmarksScraper(config, http_client=http_client)
             if bench_enabled and (bench_cfg.get("epoch_ai") or {}).get("enabled", True)
@@ -2010,13 +2037,19 @@ async def async_main(args):
         ats_cfg = config.get("ats_jobs_tracker", {}) or {}
         ats_tracker = (
             ATSJobsTracker(config, http_client=http_client)
-            if not is_backfill and not getattr(args, "no_ats", False) and ats_cfg.get("enabled", False)
+            if not decoupled_halflife
+            and not is_backfill
+            and not getattr(args, "no_ats", False)
+            and ats_cfg.get("enabled", False)
             else None
         )
         mkt_cfg = config.get("expert_marketplace_tracker", {}) or {}
         marketplace_tracker = (
             ExpertMarketplaceTracker(config, http_client=http_client)
-            if not is_backfill and not getattr(args, "no_marketplace", False) and mkt_cfg.get("enabled", False)
+            if not decoupled_halflife
+            and not is_backfill
+            and not getattr(args, "no_marketplace", False)
+            and mkt_cfg.get("enabled", False)
             else None
         )
         full_scan = getattr(args, "full_scan", False) or window is not None
@@ -2968,7 +3001,7 @@ async def async_main(args):
                 gh_trending=gh_trending,
                 producthunt=producthunt,
                 period=all_data.get("period"),
-                halflife_snapshot=halflife_snapshot,
+                halflife_snapshot=halflife_snapshot or readonly_halflife_snapshot,
             )
             if is_backfill:
                 insights_content = (
@@ -3191,7 +3224,13 @@ def main():
     parser.add_argument(
         "--no-marketplace",
         action="store_true",
-        help="Skip public overseas expert marketplace snapshot",
+        help="Skip public expert marketplace snapshot",
+    )
+    parser.add_argument(
+        "--halflife-snapshot-file",
+        default=None,
+        help="Read-only path to website main insights/.halflife_snapshot.json for insights prompt "
+        "(skips observatory scraping and does not write halflife_snapshot.json)",
     )
     parser.add_argument(
         "--no-insights",

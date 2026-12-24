@@ -140,7 +140,7 @@ def test_insights_prompt_new_halflife_section_is_strictly_sanitized() -> None:
         marketplace_data={
             "status": "ok",
             "source_label_zh": "海外公开专家标注平台",
-            "source_label_en": "Public overseas expert annotation marketplace",
+            "source_label_en": "Public expert annotation marketplace",
             "active_projects_total": 380,
             "hourly_rate_usd": {"min": 45, "median": 80, "max": 380, "sampled_count": 5},
             "by_domain": [

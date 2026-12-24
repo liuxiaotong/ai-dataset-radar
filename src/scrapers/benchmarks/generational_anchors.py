@@ -27,8 +27,10 @@ from scrapers.benchmarks.common import (
     LARGE_DOWNLOAD_TIMEOUT,
     classify_saturation_quadrant,
     load_json_cache,
+    now_utc_iso,
     parse_iso_date,
     save_json_cache,
+    stamp_source_fetch_success,
     today_iso,
 )
 from utils.async_http import AsyncHTTPClient
@@ -55,30 +57,39 @@ _MONTH_MAP = {
 }
 
 
-def parse_swe_rebench_html(html_text: str, *, snapshot_date: Optional[str] = None) -> Optional[dict[str, Any]]:
-    """Extract latest rolling ~4-month all-language SOTA from ``https://swe-rebench.com/`` RSC."""
+def diagnose_swe_rebench_html(
+    html_text: str, *, snapshot_date: Optional[str] = None
+) -> tuple[Optional[dict[str, Any]], str]:
+    """Parse ``https://swe-rebench.com/`` RSC and return ``(payload, contract_error_reason)``."""
     as_of = today_iso(snapshot_date)
     text = str(html_text or "")
-    if not text:
-        return None
+    if not text.strip():
+        return None, "contract_mismatch:swe_rebench_empty_html"
+
+    chunks = _NEXT_RSC_CHUNK_RE.findall(text)
+    if not chunks:
+        return None, "contract_mismatch:swe_rebench_missing_rsc_chunks"
 
     joined_rsc = ""
-    for ch in _NEXT_RSC_CHUNK_RE.findall(text):
+    for ch in chunks:
         if "rangeStats" in ch or "resolvedRate" in ch:
             try:
                 joined_rsc += json.loads('"' + ch + '"')
             except Exception:
                 continue
 
+    if not joined_rsc:
+        return None, "contract_mismatch:swe_rebench_missing_range_stats_chunks"
+
     m_items = re.search(r'"items"\s*:\s*\[', joined_rsc)
     if not m_items:
-        return None
+        return None, "contract_mismatch:swe_rebench_missing_items_array"
     try:
         items, _ = json.JSONDecoder().raw_decode(joined_rsc, m_items.end() - 1)
     except json.JSONDecodeError:
-        return None
+        return None, "contract_mismatch:swe_rebench_invalid_items_json"
     if not isinstance(items, list) or not items:
-        return None
+        return None, "contract_mismatch:swe_rebench_empty_items_array"
 
     win_scores: dict[str, list[float]] = {}
     lang_best: dict[str, float] = {}
@@ -101,7 +112,7 @@ def parse_swe_rebench_html(html_text: str, *, snapshot_date: Optional[str] = Non
                 win_scores.setdefault(str(wk), []).append(float(rr))
 
     if not win_scores:
-        return None
+        return None, "contract_mismatch:swe_rebench_missing_resolved_rates"
 
     # Dynamically choose the latest rolling window ending at max_end with span ~120d (4 months),
     # matching swe-rebench.com's default rolling evaluation window.
@@ -115,7 +126,7 @@ def parse_swe_rebench_html(html_text: str, *, snapshot_date: Optional[str] = Non
         if days >= 60.0:
             parsed_wins.append((b_ms, a_ms, days, wk))
     if not parsed_wins:
-        return None
+        return None, "contract_mismatch:swe_rebench_missing_60d_window"
 
     max_end = max(w[0] for w in parsed_wins)
     latest_end_wins = [w for w in parsed_wins if w[0] == max_end]
@@ -162,7 +173,15 @@ def parse_swe_rebench_html(html_text: str, *, snapshot_date: Optional[str] = Non
         "snapshot_date": as_of,
     }
     assert_payload_sanitized(payload, context="swe_rebench_v2 anchor")
-    return payload
+    return payload, ""
+
+
+def parse_swe_rebench_html(html_text: str, *, snapshot_date: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Extract latest rolling ~4-month all-language SOTA from ``https://swe-rebench.com/`` RSC."""
+    parsed, reason = diagnose_swe_rebench_html(html_text, snapshot_date=snapshot_date)
+    if parsed is None and reason:
+        logger.warning("SWE-rebench V2 HTML contract check failed: %s", reason)
+    return parsed
 
 
 def parse_androidworld_csv(csv_text: str, *, snapshot_date: Optional[str] = None) -> Optional[dict[str, Any]]:
@@ -242,27 +261,37 @@ def parse_androidworld_csv(csv_text: str, *, snapshot_date: Optional[str] = None
     return payload
 
 
-def parse_mcpmark_verified_html(html_text: str, *, snapshot_date: Optional[str] = None) -> Optional[dict[str, Any]]:
-    """Parse ``https://mcpmark.ai/leaderboard/verified`` Next.js RSC for Verified pass@1 SOTA."""
+def diagnose_mcpmark_verified_html(
+    html_text: str, *, snapshot_date: Optional[str] = None
+) -> tuple[Optional[dict[str, Any]], str]:
+    """Parse ``https://mcpmark.ai/leaderboard/verified`` RSC and return ``(payload, contract_error)``."""
     as_of = today_iso(snapshot_date)
     text = str(html_text or "")
-    if not text:
-        return None
+    if not text.strip():
+        return None, "contract_mismatch:mcpmark_empty_html"
+
+    chunks = _NEXT_RSC_CHUNK_RE.findall(text)
+    if not chunks:
+        return None, "contract_mismatch:mcpmark_missing_rsc_chunks"
 
     overall_scores: list[float] = []
     generated_date: Optional[str] = None
     total_tasks: Optional[int] = None
+    saw_candidate_chunk = False
+    saw_json_decode_error = False
 
-    for ch in _NEXT_RSC_CHUNK_RE.findall(text):
+    for ch in chunks:
         try:
             dec = json.loads('"' + ch + '"')
         except Exception:
             dec = ch
         if '"overall"' not in dec or '"pass@1"' not in dec:
             continue
+        saw_candidate_chunk = True
         try:
             obj = json.loads(dec)
         except json.JSONDecodeError:
+            saw_json_decode_error = True
             continue
         if not isinstance(obj, Mapping) or not isinstance(obj.get("overall"), Mapping):
             continue
@@ -280,7 +309,11 @@ def parse_mcpmark_verified_html(html_text: str, *, snapshot_date: Optional[str] 
             break
 
     if not overall_scores:
-        return None
+        if not saw_candidate_chunk:
+            return None, "contract_mismatch:mcpmark_missing_overall_pass1"
+        if saw_json_decode_error:
+            return None, "contract_mismatch:mcpmark_invalid_rsc_json"
+        return None, "contract_mismatch:mcpmark_missing_pass1_avg_scores"
 
     page_dates = sorted(set(re.findall(r"20\d{2}-\d{2}-\d{2}", text)))
     latest_date = max(page_dates) if page_dates else (generated_date or as_of)
@@ -307,7 +340,15 @@ def parse_mcpmark_verified_html(html_text: str, *, snapshot_date: Optional[str] 
         "snapshot_date": as_of,
     }
     assert_payload_sanitized(payload, context="mcpmark_verified anchor")
-    return payload
+    return payload, ""
+
+
+def parse_mcpmark_verified_html(html_text: str, *, snapshot_date: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Parse ``https://mcpmark.ai/leaderboard/verified`` Next.js RSC for Verified pass@1 SOTA."""
+    parsed, reason = diagnose_mcpmark_verified_html(html_text, snapshot_date=snapshot_date)
+    if parsed is None and reason:
+        logger.warning("MCPMark Verified HTML contract check failed: %s", reason)
+    return parsed
 
 
 class GenerationalAnchorsScraper:
@@ -356,14 +397,27 @@ class GenerationalAnchorsScraper:
         headers = {"User-Agent": BROWSER_UA}
         try:
             anchors: dict[str, dict[str, Any]] = {}
+            sub_errors: dict[str, str] = {}
+            fetched_now = now_utc_iso()
 
             swe_bytes = await client.get(self.swe_rebench_url, headers=headers, timeout=LARGE_DOWNLOAD_TIMEOUT)
             if swe_bytes:
-                swe_parsed = parse_swe_rebench_html(
+                swe_parsed, swe_err = diagnose_swe_rebench_html(
                     swe_bytes.decode("utf-8", errors="replace"), snapshot_date=as_of
                 )
                 if swe_parsed:
+                    stamp_source_fetch_success(swe_parsed, as_of, fetched_at=fetched_now)
                     anchors["swe_rebench_v2"] = swe_parsed
+                else:
+                    sub_errors["swe_rebench_v2"] = swe_err or "parse_failed"
+                    logger.warning(
+                        "SWE-rebench V2 degraded (%s) from %s",
+                        sub_errors["swe_rebench_v2"],
+                        self.swe_rebench_url,
+                    )
+            else:
+                sub_errors["swe_rebench_v2"] = "http_fetch_failed"
+                logger.warning("SWE-rebench V2 HTTP fetch returned empty from %s", self.swe_rebench_url)
 
             aw_bytes = await client.get(self.androidworld_url, headers=headers, timeout=LARGE_DOWNLOAD_TIMEOUT)
             if aw_bytes:
@@ -371,28 +425,67 @@ class GenerationalAnchorsScraper:
                     aw_bytes.decode("utf-8", errors="replace"), snapshot_date=as_of
                 )
                 if aw_parsed:
+                    stamp_source_fetch_success(aw_parsed, as_of, fetched_at=fetched_now)
                     anchors["androidworld"] = aw_parsed
+                else:
+                    sub_errors["androidworld"] = "contract_mismatch:androidworld_csv_parse_failed"
+                    logger.warning("AndroidWorld CSV contract check failed from %s", self.androidworld_url)
+            else:
+                sub_errors["androidworld"] = "http_fetch_failed"
+                logger.warning("AndroidWorld CSV HTTP fetch returned empty from %s", self.androidworld_url)
 
             mcp_bytes = await client.get(self.mcpmark_url, headers=headers, timeout=LARGE_DOWNLOAD_TIMEOUT)
             if mcp_bytes:
-                mcp_parsed = parse_mcpmark_verified_html(
+                mcp_parsed, mcp_err = diagnose_mcpmark_verified_html(
                     mcp_bytes.decode("utf-8", errors="replace"), snapshot_date=as_of
                 )
                 if mcp_parsed:
+                    stamp_source_fetch_success(mcp_parsed, as_of, fetched_at=fetched_now)
                     anchors["mcpmark_verified"] = mcp_parsed
+                else:
+                    sub_errors["mcpmark_verified"] = mcp_err or "parse_failed"
+                    logger.warning(
+                        "MCPMark Verified degraded (%s) from %s",
+                        sub_errors["mcpmark_verified"],
+                        self.mcpmark_url,
+                    )
+            else:
+                sub_errors["mcpmark_verified"] = "http_fetch_failed"
+                logger.warning("MCPMark Verified HTTP fetch returned empty from %s", self.mcpmark_url)
 
             if not anchors:
-                return self._fallback("all_anchor_fetches_failed", as_of)
+                reason = "; ".join(f"{k}:{v}" for k, v in sorted(sub_errors.items())) or "all_anchor_fetches_failed"
+                return self._fallback(reason, as_of)
 
-            # Merge any missing individual anchor from prior cache if one endpoint had a transient glitch
+            # Merge any missing individual anchor from prior cache without overwriting its real timestamp
             if len(anchors) < 3 and self.cache_path.is_file():
                 try:
                     prev = json.loads(self.cache_path.read_text(encoding="utf-8"))
                     prev_anchors = prev.get("anchors") if isinstance(prev, Mapping) else {}
+                    prev_parent_date = (
+                        parse_iso_date(prev.get("last_success_date"))
+                        or parse_iso_date(prev.get("as_of"))
+                        or parse_iso_date(prev.get("snapshot_date"))
+                        if isinstance(prev, Mapping)
+                        else None
+                    )
                     if isinstance(prev_anchors, Mapping):
                         for k, v in prev_anchors.items():
                             if k not in anchors and isinstance(v, Mapping):
-                                anchors[k] = dict(v)
+                                merged = dict(v)
+                                orig_d = (
+                                    parse_iso_date(merged.get("last_success_date"))
+                                    or parse_iso_date(merged.get("as_of"))
+                                    or parse_iso_date(merged.get("snapshot_date"))
+                                    or prev_parent_date
+                                )
+                                if orig_d:
+                                    merged["last_success_date"] = orig_d
+                                    merged["as_of"] = orig_d
+                                    merged["snapshot_date"] = orig_d
+                                merged["is_stale_fallback"] = True
+                                merged["degrade_reason"] = sub_errors.get(k, "fallback_from_cache")
+                                anchors[k] = merged
                 except (OSError, json.JSONDecodeError):
                     pass
 
@@ -401,17 +494,20 @@ class GenerationalAnchorsScraper:
                 for d in (parse_iso_date(a.get("latest_date")),)
                 if d
             ]
+            degrade_note = "; ".join(f"{k}:{v}" for k, v in sorted(sub_errors.items()))
             payload = {
                 "status": "ok",
                 "is_stale_fallback": False,
-                "degrade_reason": "",
+                "degrade_reason": degrade_note,
                 "snapshot_date": as_of,
+                "as_of": as_of,
+                "last_success_date": as_of,
+                "fetched_at": fetched_now,
                 "source_id": "generational_anchors",
                 "latest_eval_date": max(dates) if dates else as_of,
                 "anchors": anchors,
             }
             assert_payload_sanitized(payload, context="generational_anchors summary")
-            payload["last_success_date"] = as_of
             save_json_cache(self.cache_path, payload)
             return payload
         except Exception as exc:

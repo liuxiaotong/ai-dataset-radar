@@ -281,11 +281,17 @@ if not is_live:
         f"""import argparse, json
 from pathlib import Path
 p = argparse.ArgumentParser()
-p.add_argument('--date', required=True)
-p.add_argument('--radar-dir', required=True)
+p.add_argument('--date', default=None)
+p.add_argument('--radar-dir', default=None)
 p.add_argument('--website-dir', default=None)
 p.add_argument('--feedback-file', default=None)
+p.add_argument('--probe', action='store_true')
+p.add_argument('--probe-timeout', type=float, default=5.0)
 a = p.parse_args()
+if a.probe:
+    Path({str(capture_dir / 'probe_called.txt')!r}).write_text('ok', encoding='utf-8')
+    print('  ✓ Sentinel Codex 轻探针通过（stub）')
+    raise SystemExit(0)
 Path({str(capture_dir / 'analyze_args.json')!r}).write_text(json.dumps(vars(a)), encoding='utf-8')
 out = Path(a.radar_dir) / 'data/reports' / a.date / f'intel_report_{{a.date}}_insights.md'
 out.write_text('### 1. 关键发现\\n\\n#### 1.1 测试发现 [P0]\\n\\n- **详情**：测试。\\n', encoding='utf-8')
@@ -302,6 +308,8 @@ p.add_argument('--radar-dir', required=True)
 p.add_argument('--website-dir', default=None)
 p.add_argument('--feedback-out', required=True)
 p.add_argument('--warnings-out', default=None)
+p.add_argument('--allow-soft-warnings', action='store_true')
+p.add_argument('--soft-warnings-out', default=None)
 a = p.parse_args()
 marker = Path(a.radar_dir) / 'data/reports' / a.date / '.verify_once'
 fb = Path(a.feedback_out)
@@ -314,6 +322,10 @@ if fb.exists():
 dup_seed = Path(a.radar_dir) / '.seed_dup_warning'
 if a.warnings_out and dup_seed.exists():
     Path(a.warnings_out).write_text(dup_seed.read_text(encoding='utf-8'), encoding='utf-8')
+soft_seed = Path(a.radar_dir) / '.seed_soft_warning'
+if a.allow_soft_warnings and a.soft_warnings_out and soft_seed.exists():
+    Path(a.soft_warnings_out).write_text(soft_seed.read_text(encoding='utf-8'), encoding='utf-8')
+    raise SystemExit(3)
 raise SystemExit(0)
 """,
         encoding="utf-8",
@@ -330,6 +342,10 @@ raise SystemExit(0)
     (website_dir / "insights").mkdir(parents=True)
     (website_dir / "insights" / ".issues.json").write_text(
         json.dumps([{"week": "W41", "date_start": prev_date_start, "date_end": prev_date_end}]),
+        encoding="utf-8",
+    )
+    (website_dir / "insights" / ".halflife_snapshot.json").write_text(
+        json.dumps({"schema_version": "3.0", "snapshot_date": "2026-12-20", "sentinel": "keep-me"}),
         encoding="utf-8",
     )
     (website_dir / "scripts").mkdir()
@@ -390,8 +406,11 @@ h.write_text('{}', encoding='utf-8')
         encoding="utf-8",
     )
     (website_dir / "scripts" / "build.py").write_text(
-        """import sys
+        f"""import json, sys
 from pathlib import Path
+log_p = Path({str(capture_dir / 'build_calls.jsonl')!r})
+with log_p.open('a', encoding='utf-8') as fh:
+    fh.write(json.dumps(sys.argv[1:]) + '\\n')
 if 'llms' in sys.argv:
     for rel in ('llms.txt', '.well-known/llms.txt', 'llms-full.txt', 'llms-manifest.json'):
         f = Path(rel)
@@ -433,6 +452,7 @@ if [[ "$1 $2" == "pr create" ]]; then
     esac
   done
   git log -1 --pretty=%B > "{capture_dir}/commit_msg.txt"
+  git diff-tree --no-commit-id --name-only -r HEAD > "{capture_dir}/committed_files.txt"
   echo "https://github.com/liuxiaotong/knowlyr-website/pull/999"
   exit 0
 fi
@@ -826,3 +846,113 @@ exit 99
     )
     assert overlap_proc.returncode != 0
     assert "重叠" in (overlap_proc.stdout + overlap_proc.stderr)
+
+
+def test_run_weekly_sh_decouples_snapshot_runs_build_before_pytest_and_opens_soft_warning_draft_pr(
+    tmp_path: Path,
+) -> None:
+    today = date.today()
+    prev_start = (today - timedelta(days=14)).isoformat()
+    prev_end = (today - timedelta(days=7)).isoformat()
+    env_paths = _setup_stubbed_weekly_env(tmp_path / "softdraft", prev_date_start=prev_start, prev_date_end=prev_end)
+    w_dir = env_paths["website_dir"]
+    cap = env_paths["capture_dir"]
+
+    # Seed a stub generate_brief.py that tries to clobber insights/.halflife_snapshot.json
+    gb_path = w_dir / "scripts" / "generate_brief.py"
+    gb_path.write_text(
+        gb_path.read_text(encoding="utf-8")
+        + "\n    Path('insights/.halflife_snapshot.json').write_text('{\"clobbered\":true}', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(w_dir), "add", "scripts/generate_brief.py"], check=True)
+    subprocess.run(["git", "-C", str(w_dir), "commit", "-m", "clobber test"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(w_dir), "push", "origin", "main"], check=True, capture_output=True)
+
+    # Seed soft-only warning so Pass 2 returns exit code 3 -> Draft PR + needs-human
+    (env_paths["radar_dir"] / ".seed_soft_warning").write_text(
+        "[UPDATED_AS_NEW_RELEASE] `nvidia/old` 日期归属存疑\n",
+        encoding="utf-8",
+    )
+    _make_executable(
+        env_paths["bin_dir"] / "gh",
+        f"""#!/bin/bash
+set -euo pipefail
+if [[ "$1 $2" == "pr list" ]]; then
+  echo '[]'
+  exit 0
+fi
+if [[ "$1 $2" == "label create" ]]; then
+  exit 0
+fi
+if [[ "$1 $2" == "pr create" ]]; then
+  printf '%s\\n' "$@" > "{cap}/pr_create_args.txt"
+  shift 2
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --body) printf '%s' "$2" > "{cap}/pr_body.md"; shift 2 ;;
+      --title) printf '%s' "$2" > "{cap}/pr_title.txt"; shift 2 ;;
+      --draft) shift 1 ;;
+      *) shift 2 ;;
+    esac
+  done
+  git diff-tree --no-commit-id --name-only -r HEAD > "{cap}/committed_files.txt"
+  echo "https://github.com/liuxiaotong/knowlyr-website/pull/1002"
+  exit 0
+fi
+exit 99
+""",
+    )
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{env_paths['bin_dir']}:{env.get('PATH', '')}",
+            "RADAR_DIR": str(env_paths["radar_dir"]),
+            "WEBSITE_DIR": str(w_dir),
+            "VENV": str(env_paths["venv_dir"]),
+            "PYTHON_BRIEF": sys.executable,
+            "GH_TOKEN": "stub-token",
+            "GITHUB_TOKEN": "stub-token",
+        }
+    )
+    proc = subprocess.run(
+        ["bash", str(env_paths["radar_dir"] / "run_weekly.sh"), "--no-auto-merge"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+
+    # 1. Step 0 Sentinel probe ran before scanning
+    assert (cap / "probe_called.txt").is_file()
+
+    # 2. main_intel.py received read-only --halflife-snapshot-file
+    scan_args = json.loads((cap / "scan_args.json").read_text(encoding="utf-8"))
+    assert "--halflife-snapshot-file" in scan_args
+
+    # 3. Website snapshot was NOT overwritten AND NOT committed in the weekly PR
+    snap_after = json.loads((w_dir / "insights" / ".halflife_snapshot.json").read_text(encoding="utf-8"))
+    assert snap_after.get("sentinel") == "keep-me"
+    committed = (cap / "committed_files.txt").read_text(encoding="utf-8").splitlines()
+    assert "insights/.halflife_snapshot.json" not in committed
+
+    # 4. Website precheck ran scripts/build.py --no-fetch --full before pytest
+    build_calls = [
+        json.loads(line)
+        for line in (cap / "build_calls.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert ["--no-fetch", "--full"] in build_calls
+
+    # 5. Soft warning on retry opened a Draft PR with needs-human label and orange Feishu card
+    pr_args = (cap / "pr_create_args.txt").read_text(encoding="utf-8").splitlines()
+    assert "--draft" in pr_args
+    assert "needs-human" in pr_args
+    pr_body = (cap / "pr_body.md").read_text(encoding="utf-8")
+    assert "软告警转 Draft PR" in pr_body
+    feishu_card = json.loads((cap / "feishu_card.json").read_text(encoding="utf-8"))
+    assert feishu_card["header"]["template"] == "orange"
+    assert "Draft PR" in feishu_card["header"]["title"]["content"]
+

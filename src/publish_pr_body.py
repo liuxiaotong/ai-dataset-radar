@@ -672,6 +672,8 @@ def build_pr_review_artifacts(
     website_pytest_log: Path | None = None,
     website_pytest_exit: str | int | None = "",
     duplicate_warnings: Sequence[str] = (),
+    soft_warnings: Sequence[str] = (),
+    is_draft: bool = False,
     alerts_json_path: Path | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Return ``(pr_body_markdown, compact_summary_dict)``."""
@@ -755,8 +757,18 @@ def build_pr_review_artifacts(
     clean_dup_warnings = [
         _sanitize_text(w, max_len=200) for w in duplicate_warnings if str(w or "").strip()
     ]
+    clean_soft_warnings = [
+        _sanitize_text(w, max_len=220) for w in soft_warnings if str(w or "").strip()
+    ]
+    effective_draft = bool(is_draft) or bool(clean_soft_warnings)
     llm = _extract_llm_route(reports_dir, default_model=default_model)
     verify = _extract_verify_info(reports_dir, verify_retried=verify_retried)
+    if clean_soft_warnings:
+        verify = {
+            **verify,
+            "status": f"重试后无硬红线，仅剩 {len(clean_soft_warnings)} 项软告警（已转 Draft PR + needs-human）",
+            "short_status": f"软告警 {len(clean_soft_warnings)} 项（Draft PR）",
+        }
     changes = _parse_changes_markdown(reports_dir / f"intel_report_{report_date}_changes.md")
 
     has_new_source_issues = bool(new_degrade or new_runtime_errors or scan_retried or source_drops)
@@ -841,6 +853,12 @@ def build_pr_review_artifacts(
         lines.append("- **告警记录（alerting）**：无")
 
     lines.append(f"- **成稿核对**：{verify['status']}")
+    if clean_soft_warnings:
+        lines.append(
+            f"- **软告警转 Draft PR（`needs-human`）**：共 {len(clean_soft_warnings)} 项（无硬红线；保留素材与草稿供人工微调，绝不自动合并）"
+        )
+        for sw in clean_soft_warnings:
+            lines.append(f"  - {sw}")
     if clean_dup_warnings:
         lines.append(f"- **近 3 期重复标识提醒**：{len(clean_dup_warnings)} 项（不阻断发刊）")
         for w in clean_dup_warnings:
@@ -938,6 +956,8 @@ def build_pr_review_artifacts(
         "source_drops": source_drops,
         "alerts": alerts_info,
         "verify": verify,
+        "is_draft": effective_draft,
+        "soft_warnings": clean_soft_warnings,
         "duplicate_warnings": clean_dup_warnings,
         "website_pytest": website_pytest,
         "llm_writing": llm["writing"],
@@ -954,6 +974,7 @@ def build_pr_review_artifacts(
             or verify["retried"]
             or window["extended"]
             or website_pytest["status"] == "failed"
+            or effective_draft
         ),
         "pr_note": pr_note.strip(),
     }
@@ -994,6 +1015,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--website-pytest-log", default="")
     parser.add_argument("--website-pytest-exit", default="")
     parser.add_argument("--duplicate-warnings-file", default="")
+    parser.add_argument("--soft-warnings-file", default="")
+    parser.add_argument("--is-draft", default="false")
     parser.add_argument("--alerts-json", default="")
     parser.add_argument("--default-model", default=os.environ.get("INSIGHTS_OPENAI_MODEL") or os.environ.get("OPENAI_MODEL", ""))
     parser.add_argument("--summary-out", default="")
@@ -1011,6 +1034,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if dwf.is_file():
             dup_warnings.extend(
                 line.strip() for line in dwf.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()
+            )
+
+    soft_warnings: list[str] = []
+    if args.soft_warnings_file:
+        swf = Path(args.soft_warnings_file)
+        if swf.is_file():
+            soft_warnings.extend(
+                line.strip() for line in swf.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()
             )
 
     body, summary = build_pr_review_artifacts(
@@ -1035,6 +1066,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         website_pytest_log=Path(args.website_pytest_log) if args.website_pytest_log else None,
         website_pytest_exit=args.website_pytest_exit,
         duplicate_warnings=dup_warnings,
+        soft_warnings=soft_warnings,
+        is_draft=bool(_parse_bool(args.is_draft)),
         alerts_json_path=Path(args.alerts_json) if args.alerts_json else None,
     )
 

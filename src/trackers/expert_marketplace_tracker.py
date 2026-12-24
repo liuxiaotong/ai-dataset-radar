@@ -35,7 +35,7 @@ from utils.logging_config import get_logger
 logger = get_logger("expert_marketplace_tracker")
 
 SOURCE_LABEL_ZH = "海外公开专家标注平台"
-SOURCE_LABEL_EN = "Public overseas expert annotation marketplace"
+SOURCE_LABEL_EN = "Public expert annotation marketplace"
 
 # Anonymized domain classification rules applied to public listing slugs/titles
 MARKETPLACE_DOMAIN_RULES: tuple[tuple[str, str, str, re.Pattern[str]], ...] = (
@@ -294,10 +294,24 @@ class ExpertMarketplaceTracker:
                 pass
 
         if cached is not None:
+            orig_date = (
+                cached.get("last_success_date")
+                or cached.get("as_of")
+                or cached.get("snapshot_date")
+            )
+            orig_fetched_at = cached.get("fetched_at") or (
+                f"{orig_date}T00:00:00+00:00" if orig_date else None
+            )
             cached["status"] = "degraded_fallback"
             cached["is_stale_fallback"] = True
             cached["degrade_reason"] = reason
-            cached["snapshot_date"] = snapshot_date
+            if orig_date:
+                cached["last_success_date"] = str(orig_date)[:10]
+                cached["as_of"] = str(orig_date)[:10]
+                cached["snapshot_date"] = str(orig_date)[:10]
+            if orig_fetched_at:
+                cached["fetched_at"] = orig_fetched_at
+            cached["fallback_attempt_date"] = str(snapshot_date)[:10]
             cached["new_projects_this_week"] = 0
             cached["closed_projects_this_week"] = 0
             cached["net_change_this_week"] = 0
@@ -311,7 +325,9 @@ class ExpertMarketplaceTracker:
             "is_stale_fallback": False,
             "degrade_reason": reason,
             "snapshot_date": snapshot_date,
+            "as_of": None,
             "last_success_date": None,
+            "fetched_at": None,
             "source_label_zh": SOURCE_LABEL_ZH,
             "source_label_en": SOURCE_LABEL_EN,
             "active_projects_total": 0,
@@ -346,6 +362,8 @@ class ExpertMarketplaceTracker:
         return empty
 
     def _save_cache(self, summary: dict[str, Any]) -> None:
+        if summary.get("status") != "ok" or bool(summary.get("is_stale_fallback")):
+            return
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             self.cache_path.write_text(
@@ -481,7 +499,9 @@ class ExpertMarketplaceTracker:
                 f"{detail_fetch_errors} detail fetch(es) skipped" if detail_fetch_errors else ""
             ),
             "snapshot_date": snapshot_date,
+            "as_of": snapshot_date,
             "last_success_date": snapshot_date,
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
             "source_label_zh": SOURCE_LABEL_ZH,
             "source_label_en": SOURCE_LABEL_EN,
             "active_projects_total": total,

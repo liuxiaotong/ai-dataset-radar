@@ -30,6 +30,7 @@ from scrapers.benchmarks.common import (
     parse_iso_date,
     sanitize_benchmark_label,
     save_json_cache,
+    stamp_source_fetch_success,
     today_iso,
 )
 from utils.async_http import AsyncHTTPClient
@@ -492,11 +493,12 @@ class EveryEvalEverScraper:
                 snapshot_meta=meta_obj,
                 snapshot_date=as_of,
             )
-            summary["last_success_date"] = as_of
+            stamp_source_fetch_success(summary, as_of)
             self.last_model_release_dates = release_map
-            save_json_cache(self.cache_path, summary)
-            if release_map:
-                save_json_cache(self.release_dates_cache_path, release_map)
+            if summary.get("status") == "ok":
+                save_json_cache(self.cache_path, summary)
+                if release_map:
+                    save_json_cache(self.release_dates_cache_path, release_map)
             return summary
         except Exception as exc:
             logger.warning("Every Eval Ever fetch/parse failed (%s); using fallback", exc)

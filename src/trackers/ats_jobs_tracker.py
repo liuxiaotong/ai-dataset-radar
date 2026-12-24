@@ -207,10 +207,24 @@ class ATSJobsTracker:
             try:
                 cached = json.loads(self.cache_path.read_text(encoding="utf-8"))
                 if isinstance(cached, dict) and cached.get("tracked_boards_count"):
+                    orig_date = (
+                        cached.get("last_success_date")
+                        or cached.get("as_of")
+                        or cached.get("snapshot_date")
+                    )
+                    orig_fetched_at = cached.get("fetched_at") or (
+                        f"{orig_date}T00:00:00+00:00" if orig_date else None
+                    )
                     cached["status"] = "degraded_fallback"
                     cached["is_stale_fallback"] = True
                     cached["degrade_reason"] = reason
-                    cached["snapshot_date"] = snapshot_date
+                    if orig_date:
+                        cached["last_success_date"] = str(orig_date)[:10]
+                        cached["as_of"] = str(orig_date)[:10]
+                        cached["snapshot_date"] = str(orig_date)[:10]
+                    if orig_fetched_at:
+                        cached["fetched_at"] = orig_fetched_at
+                    cached["fallback_attempt_date"] = str(snapshot_date)[:10]
                     cached["new_roles_this_week"] = 0
                     cached["closed_roles_this_week"] = 0
                     cached["net_change_this_week"] = 0
@@ -222,6 +236,9 @@ class ATSJobsTracker:
             "is_stale_fallback": False,
             "degrade_reason": reason,
             "snapshot_date": snapshot_date,
+            "as_of": None,
+            "last_success_date": None,
+            "fetched_at": None,
             "source_label_zh": src_zh,
             "source_label_en": src_en,
             "tracked_boards_count": len(self.boards),
@@ -239,6 +256,12 @@ class ATSJobsTracker:
         }
 
     def _save_cache(self, summary: dict[str, Any]) -> None:
+        if summary.get("status") not in ("ok", "partial") or bool(summary.get("is_stale_fallback")):
+            return
+        tracked = int(summary.get("tracked_boards_count") or 0)
+        succeeded = int(summary.get("boards_succeeded") or 0)
+        if summary.get("status") == "partial" and tracked > 0 and succeeded < max(1, tracked // 2):
+            return
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             self.cache_path.write_text(
@@ -381,7 +404,9 @@ class ATSJobsTracker:
             "is_stale_fallback": False,
             "degrade_reason": f"{failed_count} board(s) unavailable" if failed_count else "",
             "snapshot_date": snapshot_date,
+            "as_of": snapshot_date,
             "last_success_date": snapshot_date,
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
             "source_label_zh": src_zh,
             "source_label_en": src_en,
             "tracked_boards_count": tracked_count,
