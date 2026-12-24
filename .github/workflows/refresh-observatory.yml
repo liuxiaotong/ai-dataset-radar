@@ -61,7 +61,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/observatory-venv"
           "$RUNNER_TEMP/observatory-venv/bin/pip" install --upgrade pip
-          "$RUNNER_TEMP/observatory-venv/bin/pip" install "aiohttp>=3.9.0" "pyyaml>=6.0" "pyarrow>=15.0.0" "python-dateutil>=2.8.0"
+          "$RUNNER_TEMP/observatory-venv/bin/pip" install "aiohttp>=3.9.0" "pyyaml>=6.0" "pyarrow>=15.0.0" "python-dateutil>=2.8.0" "requests>=2.28.0" "beautifulsoup4>=4.11.0" "feedparser>=6.0.0"
 
       - name: Find previous observatory state
         id: find_state
