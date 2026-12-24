@@ -169,3 +169,30 @@ def test_observatory_and_draft_pr_alert_cards() -> None:
     )
     assert card_draft["header"]["template"] == "orange"
     assert "Draft PR" in card_draft["header"]["title"]["content"]
+
+
+def test_freshness_reads_source_id_from_website_manifest_degraded_sources() -> None:
+    """Website llms-manifest.json writes degraded_sources entries keyed by source_id."""
+    now = datetime(2026, 12, 24, 2, 0, tzinfo=timezone.utc)
+    live = _sample_manifest(
+        snapshot_date="2026-12-24",
+        weekly_end="2026-12-19",
+        extra_obs={
+            "sources_ok_count": 11,
+            "oldest_source_date": "2026-12-10",
+            "degraded_sources": [
+                {
+                    "source_id": "swe_rebench_v2",
+                    "last_success_date": "2026-12-10",
+                    "degrade_reason": "contract_mismatch:missing_rsc_chunks",
+                }
+            ],
+        },
+    )
+    res = evaluate_production_freshness(live, now=now)
+    assert res["ok"] is False
+    assert any(
+        a["code"] == "SOURCE_DEGRADED_TOO_LONG" and a.get("source") == "swe_rebench_v2"
+        for a in res["alerts"]
+    )
+    assert not any(a.get("source") == "unknown" for a in res["alerts"])

@@ -746,7 +746,7 @@ def evaluate_production_freshness(
                 if isinstance(item, Mapping):
                     degraded_entries.append(
                         {
-                            "source": str(item.get("source") or item.get("id") or "unknown"),
+                            "source": str(item.get("source") or item.get("source_id") or item.get("id") or "unknown"),
                             "status": str(item.get("status") or "degraded_fallback"),
                             "last_success_date": item.get("last_success_date") or item.get("as_of"),
                             "degrade_reason": str(item.get("degrade_reason") or item.get("reason") or ""),
