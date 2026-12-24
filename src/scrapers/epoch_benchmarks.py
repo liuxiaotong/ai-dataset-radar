@@ -1016,10 +1016,24 @@ class EpochBenchmarksScraper:
             try:
                 cached = json.loads(self.cache_path.read_text(encoding="utf-8"))
                 if isinstance(cached, dict) and cached.get("cohorts"):
+                    orig_date = (
+                        cached.get("last_success_date")
+                        or cached.get("as_of")
+                        or cached.get("snapshot_date")
+                    )
+                    orig_fetched_at = cached.get("fetched_at") or (
+                        f"{orig_date}T00:00:00+00:00" if orig_date else None
+                    )
                     cached["status"] = "degraded_fallback"
                     cached["is_stale_fallback"] = True
                     cached["degrade_reason"] = reason
-                    cached["snapshot_date"] = snapshot_date
+                    if orig_date:
+                        cached["last_success_date"] = str(orig_date)[:10]
+                        cached["as_of"] = str(orig_date)[:10]
+                        cached["snapshot_date"] = str(orig_date)[:10]
+                    if orig_fetched_at:
+                        cached["fetched_at"] = orig_fetched_at
+                    cached["fallback_attempt_date"] = str(snapshot_date)[:10]
                     return cached
             except (OSError, json.JSONDecodeError):
                 pass
@@ -1028,6 +1042,9 @@ class EpochBenchmarksScraper:
             "is_stale_fallback": False,
             "degrade_reason": reason,
             "snapshot_date": snapshot_date,
+            "as_of": None,
+            "last_success_date": None,
+            "fetched_at": None,
             "source_attribution": EPOCH_ATTRIBUTION,
             "source_url": self.url,
             "total_parsed_curves": 0,
@@ -1053,6 +1070,8 @@ class EpochBenchmarksScraper:
         }
 
     def _save_cache(self, payload: dict[str, Any]) -> None:
+        if payload.get("status") != "ok" or bool(payload.get("is_stale_fallback")):
+            return
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             self.cache_path.write_text(
@@ -1078,7 +1097,10 @@ class EpochBenchmarksScraper:
             parsed["is_stale_fallback"] = False
             parsed["degrade_reason"] = ""
             parsed["last_success_date"] = as_of
-            self._save_cache(parsed)
+            parsed["as_of"] = as_of
+            parsed["fetched_at"] = datetime.now(timezone.utc).isoformat()
+            if parsed.get("status") == "ok":
+                self._save_cache(parsed)
             return parsed
         except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
             logger.warning("Epoch AI benchmark_data.zip parse failed (%s); using fallback", exc)

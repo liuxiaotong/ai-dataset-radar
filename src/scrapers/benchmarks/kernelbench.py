@@ -28,6 +28,7 @@ from scrapers.benchmarks.common import (
     load_json_cache,
     parse_iso_date,
     save_json_cache,
+    stamp_source_fetch_success,
     today_iso,
 )
 from utils.async_http import AsyncHTTPClient
@@ -249,8 +250,9 @@ class KernelBenchScraper:
             if not isinstance(raw_obj, Mapping) or not isinstance(raw_obj.get("models"), list):
                 return self._fallback("invalid_json_structure", as_of)
             parsed = parse_kernelbench_models(raw_obj, suite_key=self.suite_key, snapshot_date=as_of)
-            parsed["last_success_date"] = as_of
-            save_json_cache(self.cache_path, parsed)
+            stamp_source_fetch_success(parsed, as_of)
+            if parsed.get("status") == "ok":
+                save_json_cache(self.cache_path, parsed)
             return parsed
         except Exception as exc:
             logger.warning("KernelBench fetch/parse failed (%s); using fallback", exc)

@@ -112,6 +112,7 @@ def _openai_chat_completion(
     system_prompt: str,
     user_message: str,
     max_tokens: int,
+    timeout: float = 300.0,
 ) -> str:
     import httpx
 
@@ -130,7 +131,8 @@ def _openai_chat_completion(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    with httpx.stream("POST", url, headers=headers, json=payload, timeout=300.0) as response:
+    req_timeout = httpx.Timeout(timeout, connect=min(float(timeout), 3.0))
+    with httpx.stream("POST", url, headers=headers, json=payload, timeout=req_timeout) as response:
         if response.status_code >= 400:
             # Body only. Do not log request headers or the bearer token.
             raw = response.read()
@@ -142,6 +144,42 @@ def _openai_chat_completion(
                 exc.response_body = body
                 raise
         return _consume_chat_sse(response.iter_lines())
+
+
+def probe_sentinel_codex(
+    configs: list[dict],
+    *,
+    requested_model: str | None = None,
+    timeout: float = 5.0,
+    max_tokens: int = 10,
+) -> tuple[bool, str]:
+    """Run a lightweight 10-token Sentinel Codex liveness probe failing fast within <=5s."""
+    if not configs:
+        return False, "无可用 API：未配置 SENTINEL_CODEX_API_KEY / INSIGHTS_OPENAI_API_KEY"
+    secrets = [str(c.get("api_key") or "") for c in configs]
+    config = configs[0]
+    if config.get("provider") != "openai_compatible":
+        return False, f"不支持的写稿通道: {config.get('provider')}（只走 Sentinel Codex）"
+    route_model = _resolve_model_for_route(config, requested_model)
+    started = time.monotonic()
+    try:
+        text = _openai_chat_completion(
+            base_url=config["base_url"],
+            api_key=config["api_key"],
+            model=route_model,
+            system_prompt="Reply with OK only.",
+            user_message="Health check. Reply OK.",
+            max_tokens=max(1, int(max_tokens)),
+            timeout=float(timeout),
+        )
+        elapsed = time.monotonic() - started
+        if not str(text or "").strip():
+            return False, f"Sentinel Codex 探针返回空内容（{route_model}, {elapsed:.2f}s）"
+        return True, f"{config['source']} / {route_model} ({elapsed:.2f}s)"
+    except Exception as exc:
+        elapsed = time.monotonic() - started
+        safe_err = _sanitize_error_message(exc, secrets)
+        return False, f"{config['source']} / {route_model} 失败（{elapsed:.2f}s）：{safe_err}"
 
 
 def _sanitize_error_message(exc: BaseException, secrets: list[str]) -> str:
@@ -412,7 +450,7 @@ def invoke_insights_model(
 
 def main():
     parser = argparse.ArgumentParser(description="前沿洞察分析")
-    parser.add_argument("--date", required=True, help="报告日期 YYYY-MM-DD")
+    parser.add_argument("--date", required=False, default=None, help="报告日期 YYYY-MM-DD（--probe 模式可省略）")
     parser.add_argument("--radar-dir", default=str(Path(__file__).parent),
                         help="ai-dataset-radar 目录")
     parser.add_argument(
@@ -421,6 +459,17 @@ def main():
         help=f"覆盖 Codex 模型（默认取 INSIGHTS_OPENAI_MODEL / OPENAI_MODEL，否则 {DEFAULT_CODEX_MODEL}）",
     )
     parser.add_argument("--max-tokens", type=int, default=8192)
+    parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="执行 Sentinel Codex 10-token 轻探针（默认 5 秒超时，失败快返，不写稿）",
+    )
+    parser.add_argument(
+        "--probe-timeout",
+        type=float,
+        default=5.0,
+        help="轻探针超时秒数（默认 5.0）",
+    )
     parser.add_argument(
         "--feedback-file",
         default=None,
@@ -438,6 +487,23 @@ def main():
         help="注入写稿提示的最近已发布期数（默认 3）",
     )
     args = parser.parse_args()
+
+    if args.probe:
+        configs = detect_api_configs()
+        ok, detail = probe_sentinel_codex(
+            configs,
+            requested_model=args.model,
+            timeout=args.probe_timeout,
+            max_tokens=10,
+        )
+        if ok:
+            print(f"  ✓ Sentinel Codex 轻探针通过：{detail}")
+            sys.exit(0)
+        print(f"✗ Sentinel Codex 轻探针失败：{detail}", file=sys.stderr)
+        sys.exit(1)
+
+    if not args.date:
+        parser.error("the following arguments are required: --date (unless --probe is set)")
 
     radar_dir = Path(args.radar_dir)
     reports_dir = radar_dir / "data" / "reports" / args.date

@@ -44,3 +44,14 @@ jobs:
             echo "::warning::insights-pr-watch: notification step exited with $rc (see logs above); not failing the workflow."
           fi
           exit 0
+
+      - name: Check production /insights/ freshness and notify Kai (private DM only)
+        run: |
+          set +e
+          python3 scripts/insights_pr_watch_cli.py --repo "$WEBSITE_REPO" freshness
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::insights-pr-watch freshness step exited with $rc (see logs above); not failing the workflow."
+          fi
+          exit 0

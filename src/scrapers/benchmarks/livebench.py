@@ -26,6 +26,7 @@ from scrapers.benchmarks.common import (
     lookup_model_release_date,
     parse_iso_date,
     save_json_cache,
+    stamp_source_fetch_success,
     today_iso,
 )
 from utils.async_http import AsyncHTTPClient
@@ -396,8 +397,9 @@ class LiveBenchScraper:
                 model_release_dates=model_release_dates,
                 snapshot_date=as_of,
             )
-            parsed["last_success_date"] = as_of
-            save_json_cache(self.cache_path, parsed)
+            stamp_source_fetch_success(parsed, as_of)
+            if parsed.get("status") == "ok":
+                save_json_cache(self.cache_path, parsed)
             return parsed
         except Exception as exc:
             logger.warning("LiveBench 2.0 fetch/parse failed (%s); using fallback", exc)

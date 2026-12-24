@@ -1,0 +1,205 @@
+name: Refresh Half-Life Observatory
+
+# Independent, lightweight, deterministic Half-Life Observatory data refresh.
+# Runs every Tuesday & Friday at 09:00 Asia/Shanghai (01:00 UTC) with ZERO
+# Playwright and ZERO LLM calls (target <= 3 minutes end-to-end).
+on:
+  schedule:
+    - cron: "0 1 * * 2,5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Collect and run all 4 validation gates without pushing or opening a website PR"
+        required: false
+        default: false
+        type: boolean
+      force_pr:
+        description: "Open a pure-data PR even if Gate 4 detects no substantive changes within 7 days"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: refresh-observatory
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.WEBSITE_PUBLISH_TOKEN }}
+      GITHUB_TOKEN: ${{ github.token }}
+      WEBSITE_REPO: liuxiaotong/knowlyr-website
+      RADAR_DIR: ${{ github.workspace }}
+      WEBSITE_DIR: ${{ github.workspace }}/website
+
+    steps:
+      - name: Check out radar
+        uses: actions/checkout@v5
+
+      - name: Check out canonical website (read baseline & open pure-data PR)
+        uses: actions/checkout@v5
+        with:
+          repository: liuxiaotong/knowlyr-website
+          ref: main
+          path: website
+          token: ${{ secrets.WEBSITE_PUBLISH_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install lightweight observatory dependencies (no Playwright, no LLM SDKs)
+        run: |
+          python -m venv "$RUNNER_TEMP/observatory-venv"
+          "$RUNNER_TEMP/observatory-venv/bin/pip" install --upgrade pip
+          "$RUNNER_TEMP/observatory-venv/bin/pip" install "aiohttp>=3.9.0" "pyyaml>=6.0" "pyarrow>=15.0.0" "python-dateutil>=2.8.0"
+
+      - name: Find previous observatory state
+        id: find_state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          set +e
+          run_id="$(python3 src/weekly_state.py find-run \
+            --repo "${GITHUB_REPOSITORY}" \
+            --artifact-name observatory-state \
+            --workflow-path .github/workflows/refresh-observatory.yml \
+            --branch main \
+            --exclude-run-id "${CURRENT_RUN_ID}" \
+            --allow-any-conclusion)"
+          rc=$?
+          set -e
+          if [[ "$rc" -ne 0 || -z "$run_id" ]]; then
+            echo "No previous observatory-state artifact found (cold start); continuing cleanly."
+            echo "run_id=" >> "$GITHUB_OUTPUT"
+          else
+            echo "Found previous observatory-state from run ${run_id}."
+            echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download previous observatory state
+        id: download_state
+        if: steps.find_state.outputs.run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: observatory-state
+          run-id: ${{ steps.find_state.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/observatory-state-in
+
+      - name: Restore previous observatory state
+        if: steps.find_state.outputs.run_id != '' && steps.download_state.outcome == 'success'
+        shell: bash
+        run: |
+          set +e
+          python3 src/weekly_state.py restore \
+            --source "${RUNNER_TEMP}/observatory-state-in" \
+            --data-dir "${RADAR_DIR}/data" \
+            --remove-existing-watermarks
+          rc=$?
+          set -e
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::warning::Failed to restore previous observatory-state (exit=${rc}); continuing cold."
+          fi
+
+      - name: Collect 14 public feeds, run 4 gates, and open pure-data PR
+        id: refresh
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(
+            --config "${RADAR_DIR}/config.yaml"
+            --data-dir "${RADAR_DIR}/data"
+            --website-dir "${WEBSITE_DIR}"
+            --website-repo "${WEBSITE_REPO}"
+            --output "${RUNNER_TEMP}/halflife_snapshot.json"
+            --summary-out "${RUNNER_TEMP}/observatory_summary.json"
+          )
+          if [[ "${{ inputs.dry_run || 'false' }}" == "true" ]]; then
+            args+=(--dry-run)
+          else
+            args+=(--open-pr)
+          fi
+          if [[ "${{ inputs.force_pr || 'false' }}" == "true" ]]; then
+            args+=(--force-pr)
+          fi
+          "$RUNNER_TEMP/observatory-venv/bin/python" src/refresh_observatory.py "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/observatory-run.log"
+
+      - name: Stage observatory state (radar.db + *_last_ok.json)
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/observatory-state-out"
+          python3 src/weekly_state.py stage \
+            --data-dir "${RADAR_DIR}/data" \
+            --dest "${RUNNER_TEMP}/observatory-state-out" \
+            --no-reports
+
+      - name: Upload observatory state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: observatory-state
+          path: ${{ runner.temp }}/observatory-state-out
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Upload observatory run evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: observatory-run-${{ github.run_id }}
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/halflife_snapshot.json
+            ${{ runner.temp }}/observatory_summary.json
+            ${{ runner.temp }}/observatory-run.log
+
+      - name: Notify Kai if observatory refresh failed or triggered needs-human
+        if: always()
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_KAI_RECEIVE_ID: ${{ secrets.FEISHU_KAI_RECEIVE_ID }}
+          FEISHU_KAI_RECEIVE_ID_TYPE: ${{ secrets.FEISHU_KAI_RECEIVE_ID_TYPE }}
+          REFRESH_OUTCOME: ${{ steps.refresh.outcome }}
+        run: |
+          set +e
+          if [[ "${{ inputs.dry_run || 'false' }}" == "true" ]]; then
+            exit 0
+          fi
+          needs_alert=false
+          if [[ "${REFRESH_OUTCOME}" != "success" ]]; then
+            needs_alert=true
+          elif [[ -f "${RUNNER_TEMP}/observatory_summary.json" ]]; then
+            nh="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("true" if (d.get("gate_report") or {}).get("needs_human") else "false")' "${RUNNER_TEMP}/observatory_summary.json" 2>/dev/null || echo "false")"
+            if [[ "$nh" == "true" ]]; then
+              needs_alert=true
+            fi
+          fi
+          if [[ "$needs_alert" == "true" ]]; then
+            python3 scripts/insights_pr_watch_cli.py \
+              observatory-alert \
+              --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              --run-id "${{ github.run_id }}" \
+              --summary-json "${RUNNER_TEMP}/observatory_summary.json" \
+              --log-file "${RUNNER_TEMP}/observatory-run.log"
+            rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              echo "::warning::observatory alert notification exited with $rc"
+            fi
+          fi
+          exit 0

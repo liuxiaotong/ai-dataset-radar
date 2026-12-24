@@ -26,16 +26,70 @@ from typing import Any, Iterable, Mapping, Sequence
 from halflife_sanitizer import find_forbidden_company_mentions
 
 
+# Hard-blocking red lines vs. soft warnings (Decision 3):
+# - Hard red lines: empty draft, missing required sections, sanitization/internal-copy
+#   leaks, or hallucinated identifiers -> ALWAYS hard-block PR creation.
+# - Soft warnings: date attribution ambiguity, 30-day download phrasing ambiguity,
+#   stage-tag formatting, series abbreviations, duplicate recent topics -> retried once,
+#   and if ONLY soft warnings remain after retry, open a Draft PR + `needs-human`.
+HARD_VIOLATION_CODES: frozenset[str] = frozenset(
+    {
+        "EMPTY_INSIGHTS",
+        "MISSING_STRUCTURE",
+        "FORBIDDEN_COMPANY_IN_DEMAND_SECTION",
+        "OVERCLAIM_COMMERCIAL_WINDOW",
+        "FORBIDDEN_INTERNAL_TONE",
+        "UNVERIFIED_IDENTIFIER",
+        "UNVERIFIED_ARXIV_ID",
+    }
+)
+SOFT_VIOLATION_CODES: frozenset[str] = frozenset(
+    {
+        "UPDATED_AS_NEW_RELEASE",
+        "OLDER_30D_CUMULATIVE_DOWNLOAD",
+        "OLDER_30D_UNQUALIFIED_DOWNLOAD",
+        "INVALID_SIGNAL_STAGE",
+        "SERIES_ABBREVIATION_IDENTIFIER",
+        "DUPLICATE_RECENT_IDENTIFIER",
+    }
+)
+
+
+def classify_violation_severity(code: str) -> str:
+    """Return ``'soft'`` for soft-warning rules or ``'hard'`` for hard red lines (fail-safe)."""
+    if str(code or "") in SOFT_VIOLATION_CODES:
+        return "soft"
+    return "hard"
+
+
 @dataclass(frozen=True)
 class Violation:
     code: str
     message: str
     excerpt: str = ""
 
+    @property
+    def severity(self) -> str:
+        return classify_violation_severity(self.code)
+
     def format(self) -> str:
         if self.excerpt:
             return f"[{self.code}] {self.message}（摘录：{self.excerpt}）"
         return f"[{self.code}] {self.message}"
+
+
+def split_violations_by_severity(
+    violations: Sequence[Violation],
+) -> tuple[list[Violation], list[Violation]]:
+    """Partition violations into ``(hard_blocking, soft_warnings)`` preserving order."""
+    hard: list[Violation] = []
+    soft: list[Violation] = []
+    for v in violations:
+        if v.severity == "soft":
+            soft.append(v)
+        else:
+            hard.append(v)
+    return hard, soft
 
 
 # Technical slash tokens that are NOT dataset/model/repo identifiers

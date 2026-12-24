@@ -28,6 +28,7 @@ from scrapers.benchmarks.common import (
     parse_iso_date,
     sanitize_benchmark_label,
     save_json_cache,
+    stamp_source_fetch_success,
     today_iso,
 )
 from utils.async_http import AsyncHTTPClient
@@ -50,24 +51,53 @@ _RSC_PLAIN_PKG_NAME_RE = re.compile(
 _VERSION_SLUG_RE = re.compile(r"^\d+-\d+(?:-\d+)?$")
 
 
+def diagnose_terminal_bench_html_contract(
+    html_text: str,
+) -> tuple[Optional[tuple[str, str]], str]:
+    """Validate and extract rolling ``(package, name)`` from ``https://www.tbench.ai/`` HTML.
+
+    Returns ``((package, version_slug), "")`` on success or ``(None, reason_code)``
+    with a precise contract-mismatch diagnostic on failure.
+    """
+    text = str(html_text or "")
+    if not text.strip():
+        return None, "contract_mismatch:terminal_bench_empty_html"
+    found_any_pkg = False
+    found_tb_pkg = False
+    for pat in (_RSC_ESCAPED_PKG_NAME_RE, _RSC_PLAIN_PKG_NAME_RE):
+        matches = pat.findall(text)
+        if matches:
+            found_any_pkg = True
+        for pkg, name in matches:
+            if "terminal-bench" in pkg.lower():
+                found_tb_pkg = True
+                if _VERSION_SLUG_RE.match(name.strip()):
+                    return (pkg.strip(), name.strip()), ""
+        for pkg, name in matches:
+            if "terminal-bench" in pkg.lower() and name.strip():
+                return (pkg.strip(), name.strip()), ""
+    if not found_any_pkg:
+        if "terminal-bench" in text.lower():
+            return None, "contract_mismatch:terminal_bench_package_name_schema_changed"
+        return None, "contract_mismatch:terminal_bench_missing_rsc_package_payload"
+    if not found_tb_pkg:
+        return None, "contract_mismatch:terminal_bench_package_not_found"
+    return None, "contract_mismatch:terminal_bench_missing_version_slug"
+
+
 def discover_terminal_bench_latest_from_html(html_text: str) -> Optional[tuple[str, str]]:
     """Extract the rolling ``(package, name)`` tuple from ``https://www.tbench.ai/`` RSC HTML.
 
     Returns e.g. ``("terminal-bench/terminal-bench", "4-1-0")`` without hardcoding any version.
     """
-    text = str(html_text or "")
-    if not text:
-        return None
-    for pat in (_RSC_ESCAPED_PKG_NAME_RE, _RSC_PLAIN_PKG_NAME_RE):
-        matches = pat.findall(text)
-        # Prefer matches whose package belongs to terminal-bench and name looks like a version slug
-        for pkg, name in matches:
-            if "terminal-bench" in pkg.lower() and _VERSION_SLUG_RE.match(name.strip()):
-                return pkg.strip(), name.strip()
-        for pkg, name in matches:
-            if "terminal-bench" in pkg.lower() and name.strip():
-                return pkg.strip(), name.strip()
-    return None
+    discovered, reason = diagnose_terminal_bench_html_contract(html_text)
+    if discovered is None and reason:
+        logger.warning(
+            "Terminal-Bench HTML contract mismatch (%s); expected RSC package/name slug for %s",
+            reason,
+            DEFAULT_TB_PACKAGE,
+        )
+    return discovered
 
 
 def _format_version_display(leaderboard_meta: Mapping[str, Any], version_slug: str) -> tuple[str, str]:
@@ -340,10 +370,20 @@ class TerminalBenchScraper:
         headers = {"User-Agent": self.user_agent}
         try:
             home_html = await client.get_text(self.home_url, headers=headers)
-            discovered = discover_terminal_bench_latest_from_html(home_html or "")
+            if not home_html:
+                logger.warning(
+                    "Terminal-Bench home page fetch failed (%s returned empty/HTTP error); using fallback",
+                    self.home_url,
+                )
+                return self._fallback("home_http_fetch_failed", as_of)
+            discovered, contract_err = diagnose_terminal_bench_html_contract(home_html)
             if not discovered:
-                logger.warning("Terminal-Bench version discovery from %s failed; using fallback", self.home_url)
-                return self._fallback("version_discovery_failed", as_of)
+                logger.warning(
+                    "Terminal-Bench HTML contract check failed for %s (%s); using fallback",
+                    self.home_url,
+                    contract_err,
+                )
+                return self._fallback(contract_err or "version_discovery_failed", as_of)
 
             pkg_name, ver_slug = discovered
             api_headers = {
@@ -357,8 +397,13 @@ class TerminalBenchScraper:
                 headers=api_headers,
             )
             if not isinstance(first_page, Mapping) or not isinstance(first_page.get("rows"), list):
-                logger.warning("Terminal-Bench Harbor API returned empty/invalid payload; using fallback")
-                return self._fallback("empty_api_response", as_of)
+                logger.warning(
+                    "Terminal-Bench Harbor API contract failure (%s for %s@%s returned non-list rows); using fallback",
+                    self.api_url,
+                    pkg_name,
+                    ver_slug,
+                )
+                return self._fallback("contract_mismatch:harbor_api_invalid_rows", as_of)
 
             all_rows: list[Mapping[str, Any]] = list(first_page.get("rows") or [])
             lb_meta = first_page.get("leaderboard") if isinstance(first_page.get("leaderboard"), Mapping) else {}
@@ -380,7 +425,14 @@ class TerminalBenchScraper:
                 package_name=pkg_name,
                 snapshot_date=as_of,
             )
-            parsed["last_success_date"] = as_of
+            if parsed.get("status") != "ok":
+                logger.warning(
+                    "Terminal-Bench parsed 0 valid accuracy rows for %s@%s; using fallback",
+                    pkg_name,
+                    ver_slug,
+                )
+                return self._fallback("contract_mismatch:harbor_api_zero_valid_scores", as_of)
+            stamp_source_fetch_success(parsed, as_of)
             save_json_cache(self.cache_path, parsed)
             return parsed
         except Exception as exc:

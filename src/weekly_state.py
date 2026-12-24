@@ -17,11 +17,15 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 STATE_ARTIFACT_NAME = "weekly-insights-state"
+OBSERVATORY_STATE_ARTIFACT_NAME = "observatory-state"
 DEFAULT_WORKFLOW_PATH = ".github/workflows/weekly-insights.yml"
+OBSERVATORY_WORKFLOW_PATH = ".github/workflows/refresh-observatory.yml"
+BEIJING_OFFSET = timedelta(hours=8)
 DEFAULT_KEEP_REPORTS = 2
 SQLITE_MAGIC = b"SQLite format 3\x00"
 _DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -96,10 +100,12 @@ def stage_state(
     dest_dir: Path,
     *,
     keep_reports: int = DEFAULT_KEEP_REPORTS,
+    include_reports: bool = True,
 ) -> dict[str, Any]:
     """Copy minimal live scan state from ``data_dir`` into ``dest_dir`` for artifact upload.
 
-    Keeps ``radar.db`` (if valid SQLite) and up to ``keep_reports`` newest
+    Keeps ``radar.db`` (if valid SQLite), allowlisted ``cache/*_last_ok.json`` files,
+    and (when ``include_reports=True``) up to ``keep_reports`` newest
     ``reports/<date>/intel_report_<date>.json`` files (keeping 2 preserves the
     previous week if the current day's live run is repeated). Never copies
     ``watermarks.json``.
@@ -119,12 +125,13 @@ def stage_state(
         else:
             skipped.append("radar.db (invalid sqlite or symlink)")
 
-    for date_str, report_src in _find_report_jsons(data_dir / "reports", max_count=max(1, keep_reports)):
-        rel = Path("reports") / date_str / report_src.name
-        report_dest = dest_dir / rel
-        report_dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(report_src, report_dest)
-        staged.append(rel.as_posix())
+    if include_reports:
+        for date_str, report_src in _find_report_jsons(data_dir / "reports", max_count=max(1, keep_reports)):
+            rel = Path("reports") / date_str / report_src.name
+            report_dest = dest_dir / rel
+            report_dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(report_src, report_dest)
+            staged.append(rel.as_posix())
 
     cache_src_dir = data_dir / "cache"
     if cache_src_dir.is_dir() and not cache_src_dir.is_symlink():
@@ -142,11 +149,16 @@ def stage_state(
 
 def _resolve_artifact_root(source_dir: Path) -> Path:
     """Handle both direct extraction and nested ``<artifact-name>/`` extraction."""
-    if (source_dir / "radar.db").exists() or (source_dir / "reports").is_dir():
+    if (
+        (source_dir / "radar.db").exists()
+        or (source_dir / "reports").is_dir()
+        or (source_dir / "cache").is_dir()
+    ):
         return source_dir
-    nested = source_dir / STATE_ARTIFACT_NAME
-    if nested.is_dir() and not nested.is_symlink():
-        return nested
+    for name in (STATE_ARTIFACT_NAME, OBSERVATORY_STATE_ARTIFACT_NAME):
+        nested = source_dir / name
+        if nested.is_dir() and not nested.is_symlink():
+            return nested
     return source_dir
 
 
@@ -425,8 +437,9 @@ def select_latest_state_run_id(
     branch: str = "main",
     workflow_path: str = DEFAULT_WORKFLOW_PATH,
     exclude_run_id: int | None = None,
+    allow_any_conclusion: bool = False,
 ) -> int | None:
-    """Pick the newest non-expired state artifact produced by a successful workflow run."""
+    """Pick the newest non-expired state artifact produced by a qualifying workflow run."""
     candidates = [
         art
         for art in artifacts or []
@@ -462,7 +475,7 @@ def select_latest_state_run_id(
             continue
         if str(run.get("status") or "").lower() != "completed":
             continue
-        if str(run.get("conclusion") or "").lower() != "success":
+        if not allow_any_conclusion and str(run.get("conclusion") or "").lower() != "success":
             continue
         if branch and str(run.get("head_branch") or "") != branch:
             continue
@@ -490,9 +503,10 @@ def find_latest_state_run_id(
     branch: str = "main",
     workflow_path: str = DEFAULT_WORKFLOW_PATH,
     exclude_run_id: int | None = None,
+    allow_any_conclusion: bool = False,
     api_get: Callable[[str], Any] = _gh_api_json,
 ) -> int | None:
-    """Query GitHub Actions API for the latest successful live run carrying the state artifact."""
+    """Query GitHub Actions API for the latest qualifying run carrying the state artifact."""
     payload = api_get(f"repos/{repo}/actions/artifacts?name={artifact_name}&per_page=100")
     artifacts = payload.get("artifacts") if isinstance(payload, Mapping) else []
 
@@ -510,6 +524,135 @@ def find_latest_state_run_id(
         branch=branch,
         workflow_path=workflow_path,
         exclude_run_id=exclude_run_id,
+        allow_any_conclusion=allow_any_conclusion,
+    )
+
+
+def _beijing_date_from_iso(ts: Any) -> str | None:
+    text = str(ts or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (dt.astimezone(timezone.utc) + BEIJING_OFFSET).date().isoformat()
+    except ValueError:
+        return text[:10] if len(text) >= 10 else None
+
+
+def select_auto_resume_run_id(
+    runs: Sequence[Mapping[str, Any]],
+    *,
+    fetch_artifacts: Callable[[int], Sequence[Mapping[str, Any]]],
+    today_bj: str,
+    branch: str = "main",
+    workflow_path: str = DEFAULT_WORKFLOW_PATH,
+    exclude_run_id: int | None = None,
+) -> dict[str, Any]:
+    """Select today's failed 10:00 BJ scheduled weekly run for at-most-once auto-resume.
+
+    Rules:
+      - If any weekly-insights run today already succeeded -> skip.
+      - If any weekly-insights run today is still running/queued -> skip.
+      - If >=2 scheduled runs already completed today (i.e. auto-resume already tried) -> skip.
+      - Only auto-resume a failed ``schedule`` run that has a non-expired
+        ``weekly-insights-<run_id>`` evidence artifact.
+    """
+    same_day: list[Mapping[str, Any]] = []
+    for r in runs or []:
+        if not isinstance(r, Mapping):
+            continue
+        try:
+            rid = int(r.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if rid <= 0 or (exclude_run_id is not None and rid == exclude_run_id):
+            continue
+        if branch and str(r.get("head_branch") or "") != branch:
+            continue
+        if workflow_path and r.get("path") and str(r.get("path")) != workflow_path:
+            continue
+        if _beijing_date_from_iso(r.get("created_at")) != today_bj:
+            continue
+        same_day.append(r)
+
+    if not same_day:
+        return {"run_id": None, "reason": "no_prior_run_today"}
+
+    for r in same_day:
+        status = str(r.get("status") or "").lower()
+        conclusion = str(r.get("conclusion") or "").lower()
+        if status == "completed" and conclusion == "success":
+            return {"run_id": None, "reason": "already_succeeded_today"}
+        if status in {"in_progress", "queued", "waiting", "pending"}:
+            return {"run_id": None, "reason": "run_still_in_progress"}
+
+    completed_scheduled = [
+        r
+        for r in same_day
+        if str(r.get("event") or "").lower() == "schedule"
+        and str(r.get("status") or "").lower() == "completed"
+    ]
+    if len(completed_scheduled) >= 2:
+        return {"run_id": None, "reason": "auto_resume_already_attempted"}
+
+    failed_scheduled = [
+        r
+        for r in completed_scheduled
+        if str(r.get("conclusion") or "").lower() in {"failure", "timed_out", "cancelled"}
+    ]
+    failed_scheduled.sort(
+        key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)),
+        reverse=True,
+    )
+    for r in failed_scheduled:
+        rid = int(r["id"])
+        expected_artifact = f"weekly-insights-{rid}"
+        arts = fetch_artifacts(rid) or []
+        has_evidence = any(
+            isinstance(a, Mapping)
+            and a.get("name") == expected_artifact
+            and not a.get("expired", False)
+            and int(a.get("size_in_bytes") or 0) > 0
+            for a in arts
+        )
+        if has_evidence:
+            return {"run_id": rid, "reason": "resumable_failed_schedule_found"}
+
+    return {"run_id": None, "reason": "no_resumable_evidence_artifact"}
+
+
+def find_auto_resume_run_id(
+    repo: str,
+    *,
+    today_bj: str | None = None,
+    branch: str = "main",
+    workflow_path: str = DEFAULT_WORKFLOW_PATH,
+    exclude_run_id: int | None = None,
+    api_get: Callable[[str], Any] = _gh_api_json,
+) -> dict[str, Any]:
+    """Query GitHub Actions API to see whether today's failed 10:00 run should auto-resume."""
+    effective_day = today_bj or (datetime.now(timezone.utc) + BEIJING_OFFSET).date().isoformat()
+    wf_file = Path(workflow_path).name
+    payload = api_get(f"repos/{repo}/actions/workflows/{wf_file}/runs?branch={branch}&per_page=20")
+    runs = payload.get("workflow_runs") if isinstance(payload, Mapping) else []
+
+    def _fetch_artifacts(run_id: int) -> Sequence[Mapping[str, Any]]:
+        try:
+            art_payload = api_get(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=50")
+            arts = art_payload.get("artifacts") if isinstance(art_payload, Mapping) else []
+            return arts if isinstance(arts, Sequence) else []
+        except (subprocess.CalledProcessError, OSError, json.JSONDecodeError):
+            return []
+
+    return select_auto_resume_run_id(
+        runs if isinstance(runs, Sequence) else [],
+        fetch_artifacts=_fetch_artifacts,
+        today_bj=effective_day,
+        branch=branch,
+        workflow_path=workflow_path,
+        exclude_run_id=exclude_run_id,
     )
 
 
@@ -517,17 +660,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_find = sub.add_parser("find-run", help="Print the latest successful live run_id with a state artifact")
+    p_find = sub.add_parser("find-run", help="Print the latest qualifying run_id with a state artifact")
     p_find.add_argument("--repo", required=True)
     p_find.add_argument("--artifact-name", default=STATE_ARTIFACT_NAME)
     p_find.add_argument("--branch", default="main")
     p_find.add_argument("--workflow-path", default=DEFAULT_WORKFLOW_PATH)
     p_find.add_argument("--exclude-run-id", type=int, default=None)
+    p_find.add_argument("--allow-any-conclusion", action="store_true")
+
+    p_auto = sub.add_parser(
+        "find-auto-resume",
+        help="Print today's failed scheduled weekly run_id if auto-resume should run once",
+    )
+    p_auto.add_argument("--repo", required=True)
+    p_auto.add_argument("--today-bj", default=None)
+    p_auto.add_argument("--branch", default="main")
+    p_auto.add_argument("--workflow-path", default=DEFAULT_WORKFLOW_PATH)
+    p_auto.add_argument("--exclude-run-id", type=int, default=None)
 
     p_stage = sub.add_parser("stage", help="Stage live state files into a directory for upload")
     p_stage.add_argument("--data-dir", required=True)
     p_stage.add_argument("--dest", required=True)
     p_stage.add_argument("--keep-reports", type=int, default=DEFAULT_KEEP_REPORTS)
+    p_stage.add_argument("--no-reports", action="store_true")
 
     p_restore = sub.add_parser("restore", help="Restore allowlisted state files into data/")
     p_restore.add_argument("--source", required=True)
@@ -547,13 +702,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             branch=args.branch,
             workflow_path=args.workflow_path,
             exclude_run_id=args.exclude_run_id,
+            allow_any_conclusion=args.allow_any_conclusion,
         )
         if run_id is not None:
             print(run_id)
         return 0
 
+    if args.cmd == "find-auto-resume":
+        result = find_auto_resume_run_id(
+            args.repo,
+            today_bj=args.today_bj,
+            branch=args.branch,
+            workflow_path=args.workflow_path,
+            exclude_run_id=args.exclude_run_id,
+        )
+        print(f"Auto-resume decision: {result['reason']}", file=sys.stderr)
+        if result["run_id"] is not None:
+            print(result["run_id"])
+        return 0
+
     if args.cmd == "stage":
-        result = stage_state(Path(args.data_dir), Path(args.dest), keep_reports=args.keep_reports)
+        result = stage_state(
+            Path(args.data_dir),
+            Path(args.dest),
+            keep_reports=args.keep_reports,
+            include_reports=not args.no_reports,
+        )
         print(f"Staged live state: {', '.join(result['staged']) or 'none'}")
         if result["skipped"]:
             print(f"Skipped: {', '.join(result['skipped'])}", file=sys.stderr)
