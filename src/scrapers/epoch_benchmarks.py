@@ -1039,6 +1039,7 @@ def parse_epoch_benchmark_zip(
             "edi_slope": edi_rec.get("edi_slope"),
             "durability_band": edi_rec.get("durability_band"),
             "cost_summary": curve["cost_summary"],
+            "frontier_points": curve["frontier_points"],
         }
         if rel_year < 2019:
             pre_2019_excluded.append(
@@ -1467,6 +1468,15 @@ def parse_epoch_benchmark_zip(
                 "edi_slope": edi_rec.get("edi_slope"),
                 "durability_band": edi_rec.get("durability_band"),
                 "cost_summary": curve["cost_summary"],
+                "frontier_points": curve["frontier_points"][:20]
+                if len(curve["frontier_points"]) <= 20
+                else [
+                    curve["frontier_points"][i]
+                    for i in sorted(
+                        {round(j * (len(curve["frontier_points"]) - 1) / 19.0) for j in range(19)}
+                        | {len(curve["frontier_points"]) - 1}
+                    )
+                ],
             }
         )
 
@@ -1593,6 +1603,15 @@ def parse_epoch_benchmark_zip(
             "cost_summary": x["cost_summary"],
             "latest_eval_date": x["latest_eval_date"],
             "superseded_by": x["superseded_by"],
+            "frontier_points": x["frontier_points"]
+            if len(x["frontier_points"]) <= 20
+            else [
+                x["frontier_points"][i]
+                for i in sorted(
+                    {round(j * (len(x["frontier_points"]) - 1) / 19.0) for j in range(19)}
+                    | {len(x["frontier_points"]) - 1}
+                )
+            ],
         }
         for x in joined
         if x["edi"] is not None and x["edi_slope"] is not None and not x["superseded_by"]

@@ -28,10 +28,14 @@ OBSERVATORY_WORKFLOW_PATH = ".github/workflows/refresh-observatory.yml"
 BEIJING_OFFSET = timedelta(hours=8)
 DEFAULT_KEEP_REPORTS = 2
 SQLITE_MAGIC = b"SQLite format 3\x00"
+GZIP_MAGIC = b"\x1f\x8b"
 _DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _REPORT_JSON_RE = re.compile(r"^intel_report_(\d{4}-\d{2}-\d{2})\.json$")
 _PROMPT_MD_RE = re.compile(r"^intel_report_(\d{4}-\d{2}-\d{2})_insights_prompt\.md$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 EXCLUDED_FILENAMES = frozenset({"watermarks.json"})
+HTTP_CONDITIONAL_CACHE_DIR = "http_conditional"
+ALLOWED_CACHE_SUBDIRS = (HTTP_CONDITIONAL_CACHE_DIR,)
 ALLOWED_CACHE_FILENAMES = (
     "epoch_benchmarks_last_ok.json",
     "swebench_last_ok.json",
@@ -46,9 +50,139 @@ ALLOWED_CACHE_FILENAMES = (
     "kernelbench_last_ok.json",
     "cybergym_last_ok.json",
     "generational_anchors_last_ok.json",
+    "opencompass_vlm_last_ok.json",
+    "medhelm_last_ok.json",
+    "metr_time_horizons_last_ok.json",
     "ats_jobs_last_ok.json",
     "expert_marketplace_last_ok.json",
 )
+
+
+def _is_valid_gzip(path: Path) -> bool:
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        with path.open("rb") as fh:
+            return fh.read(len(GZIP_MAGIC)) == GZIP_MAGIC
+    except OSError:
+        return False
+
+
+def _is_safe_directory(path: Path, root_resolved: Path) -> bool:
+    if not path.is_dir() or path.is_symlink():
+        return False
+    try:
+        path.resolve().relative_to(root_resolved)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _copy_http_conditional_cache(
+    src_cache_root: Path,
+    dst_cache_root: Path,
+    *,
+    root_resolved: Path,
+) -> tuple[list[str], list[str]]:
+    """Copy allowlisted ``cache/http_conditional/{index.json,bodies/<sha256>.gz}`` safely.
+
+    Filters out symlinks, path-traversal attempts, ``*.tmp`` artifacts, corrupt gzip
+    files, malformed index entries, and orphan bodies not referenced by ``index.json``.
+    Reconciles ``index.json`` so every persisted key has a valid matching body file.
+    """
+    copied: list[str] = []
+    skipped: list[str] = []
+
+    src_http_dir = src_cache_root / HTTP_CONDITIONAL_CACHE_DIR
+    if not src_http_dir.exists() and not src_http_dir.is_symlink():
+        return copied, skipped
+
+    if not _is_safe_directory(src_http_dir, root_resolved):
+        skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR} (unsafe directory or symlink)")
+        return copied, skipped
+
+    index_src = src_http_dir / "index.json"
+    if not index_src.exists() and not index_src.is_symlink():
+        skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/index.json (missing)")
+        return copied, skipped
+    if not _is_safe_regular_file(index_src, root_resolved) or index_src.stat().st_size == 0:
+        skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/index.json (unsafe or empty)")
+        return copied, skipped
+
+    try:
+        raw_index = json.loads(index_src.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/index.json (invalid json)")
+        return copied, skipped
+    if not isinstance(raw_index, dict):
+        skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/index.json (not a mapping)")
+        return copied, skipped
+
+    bodies_src = src_http_dir / "bodies"
+    if not _is_safe_directory(bodies_src, root_resolved):
+        skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/bodies (missing or unsafe)")
+        return copied, skipped
+
+    # Audit unexpected top-level entries inside cache/http_conditional/
+    for entry in sorted(src_http_dir.iterdir(), key=lambda p: p.name):
+        if entry.name not in {"index.json", "bodies"}:
+            skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/{entry.name} (unexpected)")
+
+    dst_http_dir = dst_cache_root / HTTP_CONDITIONAL_CACHE_DIR
+    dst_bodies_dir = dst_http_dir / "bodies"
+    reconciled_index: dict[str, dict[str, str]] = {}
+    valid_body_names: set[str] = set()
+
+    for raw_key, raw_entry in sorted(raw_index.items()):
+        key = str(raw_key or "").strip()
+        if not _SHA256_HEX_RE.fullmatch(key):
+            skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/index[{key[:24]}] (invalid key)")
+            continue
+        if not isinstance(raw_entry, dict):
+            skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/index[{key[:12]}] (invalid entry)")
+            continue
+        etag = str(raw_entry.get("etag") or "").strip()
+        last_mod = str(raw_entry.get("last_modified") or "").strip()
+        if not etag and not last_mod:
+            skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/index[{key[:12]}] (no validators)")
+            continue
+
+        body_name = f"{key}.gz"
+        body_src = bodies_src / body_name
+        if (
+            not _is_safe_regular_file(body_src, root_resolved)
+            or body_src.stat().st_size == 0
+            or not _is_valid_gzip(body_src)
+        ):
+            skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/bodies/{body_name} (missing or invalid gzip)")
+            continue
+
+        dst_bodies_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(body_src, dst_bodies_dir / body_name)
+        valid_body_names.add(body_name)
+        reconciled_index[key] = {
+            "url": str(raw_entry.get("url") or ""),
+            "etag": etag,
+            "last_modified": last_mod,
+            "updated_at": str(raw_entry.get("updated_at") or ""),
+        }
+        copied.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/bodies/{body_name}")
+
+    # Audit stray/orphan/tmp files inside bodies/
+    for body_entry in sorted(bodies_src.iterdir(), key=lambda p: p.name):
+        if body_entry.name not in valid_body_names:
+            skipped.append(f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/bodies/{body_entry.name} (orphan or filtered)")
+
+    if reconciled_index:
+        dst_http_dir.mkdir(parents=True, exist_ok=True)
+        dst_index = dst_http_dir / "index.json"
+        dst_index.write_text(
+            json.dumps(reconciled_index, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        copied.insert(0, f"cache/{HTTP_CONDITIONAL_CACHE_DIR}/index.json")
+
+    return copied, skipped
 
 
 def _is_valid_sqlite(path: Path) -> bool:
@@ -101,18 +235,21 @@ def stage_state(
     *,
     keep_reports: int = DEFAULT_KEEP_REPORTS,
     include_reports: bool = True,
+    include_http_cache: bool = True,
 ) -> dict[str, Any]:
     """Copy minimal live scan state from ``data_dir`` into ``dest_dir`` for artifact upload.
 
     Keeps ``radar.db`` (if valid SQLite), allowlisted ``cache/*_last_ok.json`` files,
-    and (when ``include_reports=True``) up to ``keep_reports`` newest
-    ``reports/<date>/intel_report_<date>.json`` files (keeping 2 preserves the
-    previous week if the current day's live run is repeated). Never copies
+    allowlisted ``cache/http_conditional/{index.json,bodies/*.gz}`` ETag/Last-Modified
+    entries (when ``include_http_cache=True``), and (when ``include_reports=True``) up to
+    ``keep_reports`` newest ``reports/<date>/intel_report_<date>.json`` files (keeping 2
+    preserves the previous week if the current day's live run is repeated). Never copies
     ``watermarks.json``.
     """
     data_dir = Path(data_dir)
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
+    data_resolved = data_dir.resolve()
 
     staged: list[str] = []
     skipped: list[str] = []
@@ -143,6 +280,14 @@ def stage_state(
                 dst_f.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_f, dst_f)
                 staged.append(rel.as_posix())
+        if include_http_cache:
+            http_staged, http_skipped = _copy_http_conditional_cache(
+                cache_src_dir,
+                dest_dir / "cache",
+                root_resolved=data_resolved,
+            )
+            staged.extend(http_staged)
+            skipped.extend(http_skipped)
 
     return {"staged": staged, "skipped": skipped}
 
@@ -167,6 +312,7 @@ def restore_state(
     data_dir: Path,
     *,
     remove_existing_watermarks: bool = False,
+    include_http_cache: bool = True,
 ) -> dict[str, Any]:
     """Restore allowlisted live scan state from an extracted artifact into ``data_dir``.
 
@@ -231,6 +377,14 @@ def restore_state(
                 restored.append(rel.as_posix())
             else:
                 skipped.append(f"cache/{fname} (unsafe path)")
+        if include_http_cache:
+            http_restored, http_skipped = _copy_http_conditional_cache(
+                cache_root,
+                data_dir / "cache",
+                root_resolved=root_resolved,
+            )
+            restored.extend(http_restored)
+            skipped.extend(http_skipped)
 
     return {"restored": restored, "skipped": skipped}
 
@@ -683,11 +837,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_stage.add_argument("--dest", required=True)
     p_stage.add_argument("--keep-reports", type=int, default=DEFAULT_KEEP_REPORTS)
     p_stage.add_argument("--no-reports", action="store_true")
+    p_stage.add_argument(
+        "--include-http-cache",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Include allowlisted cache/http_conditional ETag/Last-Modified cache (default: enabled)",
+    )
 
     p_restore = sub.add_parser("restore", help="Restore allowlisted state files into data/")
     p_restore.add_argument("--source", required=True)
     p_restore.add_argument("--data-dir", required=True)
     p_restore.add_argument("--remove-existing-watermarks", action="store_true")
+    p_restore.add_argument(
+        "--include-http-cache",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Restore allowlisted cache/http_conditional ETag/Last-Modified cache (default: enabled)",
+    )
 
     p_resume = sub.add_parser("restore-resume", help="Restore failed-run evidence artifact and print report date")
     p_resume.add_argument("--source", required=True)
@@ -727,6 +893,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             Path(args.dest),
             keep_reports=args.keep_reports,
             include_reports=not args.no_reports,
+            include_http_cache=args.include_http_cache,
         )
         print(f"Staged live state: {', '.join(result['staged']) or 'none'}")
         if result["skipped"]:
@@ -752,6 +919,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         Path(args.source),
         Path(args.data_dir),
         remove_existing_watermarks=args.remove_existing_watermarks,
+        include_http_cache=args.include_http_cache,
     )
     print(f"Restored live state: {', '.join(result['restored']) or 'none'}")
     if result["skipped"]:

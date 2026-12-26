@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import random
 from typing import Any, Optional
+import zlib
 
 import aiohttp
 
@@ -135,7 +136,7 @@ class ConditionalHTTPCache:
             return None
         try:
             return gzip.decompress(body_path.read_bytes())
-        except OSError as exc:
+        except (OSError, EOFError, zlib.error) as exc:
             logger.warning("Failed reading cached HTTP body for %s: %s", url, exc)
             return None
 
