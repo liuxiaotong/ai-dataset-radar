@@ -406,19 +406,19 @@ def _build_p3_epoch_zip() -> bytes:
         zf.writestr("cl_bench_external.csv", _csv([("M1", 0.17, "2025-04-16"), ("M2", 0.20, "2025-08-01"), ("M3", 0.21, "2025-11-13"), ("M4", 0.24, "2026-01-10"), ("M5", 0.279, "2026-03-31")]))
         zf.writestr("cl_bench_life_external.csv", _csv([("M1", 0.12, "2025-05-01"), ("M2", 0.15, "2025-09-01"), ("M3", 0.18, "2025-12-01"), ("M4", 0.20, "2026-02-01"), ("M5", 0.222, "2026-04-24")]))
         zf.writestr("osworld_2_external.csv", _csv([("M1", 0.08, "2026-02-17"), ("M2", 0.14, "2026-04-16"), ("M3", 0.19, "2026-05-28"), ("M4", 0.29, "2026-07-09"), ("M5", 0.314, "2026-07-24")]))
-        # Commercial vendor-owned & dead-board CSVs that MUST be completely excluded
+        # Commercial vendor-owned CSVs that MUST be completely excluded (CMU TheAgentCompany is allowed)
         zf.writestr("apex_agents_external.csv", _csv([("M1", 0.30, "2026-02-01"), ("M2", 0.50, "2026-05-01"), ("M3", 0.65, "2026-08-01"), ("M4", 0.78, "2026-10-01"), ("M5", 0.842, "2026-12-11")]))
         zf.writestr("gdp_pdf_external.csv", _csv([("M1", 0.20, "2026-02-01"), ("M2", 0.35, "2026-05-01"), ("M3", 0.45, "2026-08-01"), ("M4", 0.50, "2026-10-01"), ("M5", 0.564, "2026-12-11")]))
-        zf.writestr("the_agent_company_external.csv", _csv([("M1", 0.15, "2025-01-01"), ("M2", 0.30, "2025-05-01"), ("M3", 0.524, "2025-09-01")]))
+        zf.writestr("the_agent_company_external.csv", _csv([("M1", 0.15, "2025-01-01"), ("M2", 0.22, "2025-03-01"), ("M3", 0.30, "2025-05-01"), ("M4", 0.41, "2025-07-01"), ("M5", 0.429, "2025-09-01")]))
     return buf.getvalue()
 
 
 def test_p3_full_snapshot_swimlanes_blue_ocean_and_clbench_demotion() -> None:
     epoch = parse_epoch_benchmark_zip(_build_p3_epoch_zip(), snapshot_date="2026-12-20")
-    # Commercial vendor & dead-board CSVs excluded
+    # Commercial vendor CSVs excluded; open-source CMU TheAgentCompany (CC BY 4.0) allowed
     edi_names = {x["name"] for x in epoch["edi_benchmarks"]}
     assert "APEX-Agents" not in edi_names
-    assert "The Agent Company" not in edi_names
+    assert "The Agent Company" in edi_names
     # FrontierMath Erdős preferred over lagged OSWorld 2.0 in representative_curves
     rep_ids = {c["id"] for c in epoch["representative_curves"]}
     assert "frontiermath_erdos" in rep_ids

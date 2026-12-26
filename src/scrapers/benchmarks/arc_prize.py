@@ -35,6 +35,9 @@ from utils.logging_config import get_logger
 logger = get_logger("benchmarks.arc_prize")
 
 ARC_PRIZE_ATTRIBUTION = "ARC Prize Foundation (Public JSON)"
+ARC_PRIZE_LICENSE = "MIT (toolchain; leaderboard data terms unverified)"
+ARC_PRIZE_LICENSE_ZH = "工具链 MIT（排行榜数据条款待核实）"
+ARC_PRIZE_LICENSE_STATUS = "partial_unverified"
 ARC_PRIZE_PUBLIC_URL = "https://arcprize.org/leaderboard"
 DEFAULT_ARC_EVALUATIONS_URL = "https://arcprize.org/media/data/evaluations.json"
 DEFAULT_ARC_MODELS_URL = "https://arcprize.org/media/data/models.json"
@@ -215,6 +218,9 @@ def parse_arc_prize_data(
         "snapshot_date": as_of,
         "source_id": "arc_prize",
         "source_attribution": ARC_PRIZE_ATTRIBUTION,
+        "license": ARC_PRIZE_LICENSE,
+        "license_zh": ARC_PRIZE_LICENSE_ZH,
+        "license_status": ARC_PRIZE_LICENSE_STATUS,
         "source_url": ARC_PRIZE_PUBLIC_URL,
         "latest_eval_date": max(latest_dates) if latest_dates else as_of,
         "total_evaluations": len(evaluations),
@@ -278,6 +284,9 @@ class ARCPrizeScraper:
             "snapshot_date": as_of,
             "source_id": "arc_prize",
             "source_attribution": ARC_PRIZE_ATTRIBUTION,
+            "license": ARC_PRIZE_LICENSE,
+            "license_zh": ARC_PRIZE_LICENSE_ZH,
+            "license_status": ARC_PRIZE_LICENSE_STATUS,
             "source_url": ARC_PRIZE_PUBLIC_URL,
             "latest_eval_date": None,
             "total_evaluations": 0,

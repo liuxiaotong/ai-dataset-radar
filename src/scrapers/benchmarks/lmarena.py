@@ -34,7 +34,8 @@ from utils.logging_config import get_logger
 
 logger = get_logger("benchmarks.lmarena")
 
-LMARENA_ATTRIBUTION = "LMArena Public Leaderboard Dataset (Hugging Face Parquet)"
+LMARENA_ATTRIBUTION = "LMArena Public Leaderboard Dataset (CC BY 4.0)"
+LMARENA_LICENSE = "CC BY 4.0"
 LMARENA_PUBLIC_URL = "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset"
 DEFAULT_LMARENA_PARQUET_INDEX_URL = (
     "https://datasets-server.huggingface.co/parquet?dataset=lmarena-ai/leaderboard-dataset"
@@ -193,6 +194,7 @@ def parse_lmarena_tables(
         "snapshot_date": as_of,
         "source_id": "lmarena",
         "source_attribution": LMARENA_ATTRIBUTION,
+        "license": LMARENA_LICENSE,
         "source_url": LMARENA_PUBLIC_URL,
         "latest_eval_date": max(latest_dates) if latest_dates else as_of,
         "mix_into_pct_saturation": False,
@@ -243,6 +245,7 @@ class LMArenaScraper:
             "snapshot_date": as_of,
             "source_id": "lmarena",
             "source_attribution": LMARENA_ATTRIBUTION,
+            "license": LMARENA_LICENSE,
             "source_url": LMARENA_PUBLIC_URL,
             "latest_eval_date": None,
             "mix_into_pct_saturation": False,
