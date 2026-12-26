@@ -1057,6 +1057,24 @@ def _build_source_health_block(
             "license_status": "stated",
             "role": "benchmark_feed",
         },
+        "opencompass_vlm": {
+            "license": "Apache 2.0 (framework; commercial-safe subsets only; leaderboard data terms unverified)",
+            "license_zh": "Apache 2.0（框架；仅可商用子集，排行榜聚合数据条款待核实）",
+            "license_status": "partial_unverified",
+            "role": "benchmark_feed",
+        },
+        "medhelm": {
+            "license": "Apache 2.0",
+            "license_zh": "Apache 2.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "metr_time_horizons": {
+            "license": "CC BY 4.0",
+            "license_zh": "CC BY 4.0",
+            "license_status": "stated",
+            "role": "time_horizon_feed",
+        },
         "ats": {
             "license": "Public job board JSON (anonymized aggregate statistics only)",
             "license_zh": "公开职位 JSON（仅匿名聚合统计）",
@@ -1334,6 +1352,156 @@ def _build_p3_benchmarks_block(
         "configured_sources_count": 5,
         "active_sources_count": active_count,
         "sources": sources,
+    }
+
+
+def _build_p2_benchmarks_block(
+    *,
+    opencompass_vlm_data: Optional[Mapping[str, Any]],
+    medhelm_data: Optional[Mapping[str, Any]],
+    metr_horizons_data: Optional[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Assemble compact, strictly anonymized per-source summaries for P2 Wave 1 feeds."""
+    sources: dict[str, dict[str, Any]] = {}
+    active_count = 0
+
+    def _is_active(d: Optional[Mapping[str, Any]]) -> bool:
+        return isinstance(d, Mapping) and d.get("status") in ("ok", "degraded_fallback")
+
+    if isinstance(opencompass_vlm_data, Mapping):
+        if _is_active(opencompass_vlm_data):
+            active_count += 1
+        oc_ts = _extract_source_timestamps(opencompass_vlm_data)
+        sources["opencompass_vlm"] = {
+            **{k: v for k, v in opencompass_vlm_data.items() if k != "benchmarks"},
+            **oc_ts,
+            "benchmarks": [
+                {
+                    **{k: v for k, v in b.items() if k != "frontier_points"},
+                    "frontier_points": _compact_frontier_points(b.get("frontier_points"), 16),
+                }
+                for b in (opencompass_vlm_data.get("benchmarks") or [])
+                if isinstance(b, Mapping)
+            ],
+        }
+
+    if isinstance(medhelm_data, Mapping):
+        if _is_active(medhelm_data):
+            active_count += 1
+        mh_ts = _extract_source_timestamps(medhelm_data)
+        sources["medhelm"] = {
+            **{k: v for k, v in medhelm_data.items() if k != "benchmarks"},
+            **mh_ts,
+            "benchmarks": [
+                {
+                    **{k: v for k, v in b.items() if k != "frontier_points"},
+                    "frontier_points": _compact_frontier_points(b.get("frontier_points"), 16),
+                }
+                for b in (medhelm_data.get("benchmarks") or [])
+                if isinstance(b, Mapping)
+            ],
+        }
+
+    if isinstance(metr_horizons_data, Mapping):
+        if _is_active(metr_horizons_data):
+            active_count += 1
+        metr_ts = _extract_source_timestamps(metr_horizons_data)
+        sources["metr_time_horizons"] = {
+            **{
+                k: v
+                for k, v in metr_horizons_data.items()
+                if k not in ("p50_frontier_points", "p80_frontier_points")
+            },
+            **metr_ts,
+            "metric_unit": "minutes",
+            "mix_into_pct_saturation": False,
+            "mix_into_km": False,
+            "p50_frontier_points": _compact_frontier_points(
+                metr_horizons_data.get("p50_frontier_points"), 24
+            ),
+            "p80_frontier_points": _compact_frontier_points(
+                metr_horizons_data.get("p80_frontier_points"), 24
+            ),
+        }
+
+    return {
+        "configured_sources_count": 3,
+        "active_sources_count": active_count,
+        "sources": sources,
+    }
+
+
+def _build_time_horizon_panel(
+    metr_horizons_data: Optional[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Build dedicated non-percentage autonomous task duration panel (METR Time Horizons, CC BY 4.0).
+
+    Strictly isolated from 0–100% percentage saturation bands and 70% Kaplan-Meier survival pools.
+    """
+    if not isinstance(metr_horizons_data, Mapping) or metr_horizons_data.get("status") not in (
+        "ok",
+        "degraded_fallback",
+    ):
+        return {
+            "status": "unavailable",
+            "source_id": "metr_time_horizons",
+            "source_attribution": "METR Time Horizons (CC BY 4.0)",
+            "license": "CC BY 4.0",
+            "source_url": "https://metr.org/time-horizons/",
+            "repo_url": "https://github.com/METR/eval-analysis-public",
+            "metric_unit": "minutes",
+            "mix_into_pct_saturation": False,
+            "mix_into_km": False,
+            "peak_p50_horizon": None,
+            "peak_p80_horizon": None,
+            "doubling_time": {},
+            "era_horizons": [],
+            "p50_frontier_points": [],
+            "p80_frontier_points": [],
+        }
+
+    metr_ts = _extract_source_timestamps(metr_horizons_data)
+    return {
+        "status": str(metr_horizons_data.get("status") or "ok"),
+        "is_stale_fallback": bool(metr_horizons_data.get("is_stale_fallback", False)),
+        "degrade_reason": str(metr_horizons_data.get("degrade_reason") or ""),
+        **metr_ts,
+        "source_id": "metr_time_horizons",
+        "source_attribution": str(
+            metr_horizons_data.get("source_attribution") or "METR Time Horizons (CC BY 4.0)"
+        ),
+        "license": str(metr_horizons_data.get("license") or "CC BY 4.0"),
+        "source_url": str(metr_horizons_data.get("source_url") or "https://metr.org/time-horizons/"),
+        "repo_url": str(
+            metr_horizons_data.get("repo_url") or "https://github.com/METR/eval-analysis-public"
+        ),
+        "benchmark_version": str(metr_horizons_data.get("benchmark_version") or "METR-Horizon"),
+        "metric_unit": "minutes",
+        "mix_into_pct_saturation": False,
+        "mix_into_km": False,
+        "title_zh": "长程自主任务时间视界（METR Time Horizons · 非百分比独立副面板）",
+        "title_en": "Autonomous Task Time Horizons (METR Time Horizons · Non-Percentage Panel)",
+        "earliest_eval_date": metr_horizons_data.get("earliest_eval_date"),
+        "latest_eval_date": metr_horizons_data.get("latest_eval_date"),
+        "models_evaluated_count": int(metr_horizons_data.get("models_evaluated_count") or 0),
+        "peak_p50_horizon": dict(metr_horizons_data["peak_p50_horizon"])
+        if isinstance(metr_horizons_data.get("peak_p50_horizon"), Mapping)
+        else None,
+        "peak_p80_horizon": dict(metr_horizons_data["peak_p80_horizon"])
+        if isinstance(metr_horizons_data.get("peak_p80_horizon"), Mapping)
+        else None,
+        "doubling_time": dict(metr_horizons_data.get("doubling_time") or {}),
+        "era_horizons": [
+            dict(e) for e in (metr_horizons_data.get("era_horizons") or []) if isinstance(e, Mapping)
+        ],
+        "p50_frontier_points": _compact_frontier_points(
+            metr_horizons_data.get("p50_frontier_points"), 24
+        ),
+        "p80_frontier_points": _compact_frontier_points(
+            metr_horizons_data.get("p80_frontier_points"), 24
+        ),
+        "isolation_note_zh": str(metr_horizons_data.get("isolation_note_zh") or ""),
+        "isolation_note_en": str(metr_horizons_data.get("isolation_note_en") or ""),
     }
 
 
@@ -1911,6 +2079,8 @@ def _build_saturation_quadrants(
     kernelbench_data: Optional[Mapping[str, Any]] = None,
     cybergym_data: Optional[Mapping[str, Any]] = None,
     generational_anchors_data: Optional[Mapping[str, Any]] = None,
+    opencompass_vlm_data: Optional[Mapping[str, Any]] = None,
+    medhelm_data: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Group unified percentage benchmarks into 4 decision bands + rolling live + stale pending retest.
 
@@ -2189,6 +2359,8 @@ def _build_saturation_quadrants(
         "eee_livecodebench_pro": "LiveCodeBench Pro / EEE",
         "eee_bigcodebench": "BigCode / EEE",
         "eee_mmmu": "Vals AI",
+        "eee_mmmu_pro": "MMMU-Pro / EEE",
+        "eee_ocrbench_v2_zh": "OCRBench v2 / EEE",
         "eee_mathvista": "MathVista / EEE",
         "eee_terminal_bench_4": "Vals AI",
         "eee_osworld_verified": "OSWorld",
@@ -2202,6 +2374,8 @@ def _build_saturation_quadrants(
     }
     eee_note_map = {
         "eee_browsecomp_zh": ("中文原生多跳深度检索基准", "Chinese-native multi-hop web search"),
+        "eee_ocrbench_v2_zh": ("中文多模态文档与场景 OCR（MIT）", "Chinese multimodal OCR (MIT)"),
+        "eee_mmmu_pro": ("防捷径多学科高难视觉推理（Apache 2.0）", "Hard multi-discipline vision QA (Apache 2.0)"),
         "eee_global_mmlu_lite": ("多语言综合知识覆盖", "Multilingual knowledge coverage"),
         "eee_healthbench_hard": ("医生 Rubric 高难临床对话", "Clinician-rubric hard clinical dialogue"),
         "eee_livecodebench_pro": ("防污染高难竞赛编程 · 泳道 01 接棒", "Hard competitive coding · Lane 01 successor"),
@@ -2540,6 +2714,60 @@ def _build_saturation_quadrants(
                 note_en=str(t.get("note_en") or ""),
             )
 
+    # 6b. P2 OpenCompass / VLMEvalKit commercial-safe Chinese & multimodal benchmarks
+    if isinstance(opencompass_vlm_data, Mapping) and opencompass_vlm_data.get("status") in (
+        "ok",
+        "degraded_fallback",
+    ):
+        for b in opencompass_vlm_data.get("benchmarks") or []:
+            if not isinstance(b, Mapping) or b.get("peak_sota") is None:
+                continue
+            lang = str(b.get("language") or "en")
+            up_lic = str(b.get("upstream_license") or "")
+            lang_zh = "中文原生多模态" if lang == "zh" else ("中英双语多模态" if lang == "bilingual_zh_en" else "视觉多模态")
+            lang_en = "Chinese-native multimodal" if lang == "zh" else ("Bilingual ZH/EN multimodal" if lang == "bilingual_zh_en" else "Vision multimodal")
+            n_zh = f"{lang_zh}（原许可 {up_lic}）" if up_lic else lang_zh
+            n_en = f"{lang_en} ({up_lic})" if up_lic else lang_en
+            _add_pct_item(
+                item_id=str(b.get("id") or ""),
+                name=str(b.get("name") or ""),
+                source_id="opencompass_vlm",
+                source_label=str(b.get("source_label") or "OpenCompass / VLMEvalKit"),
+                track_zh=str(b.get("track_zh") or "多模态理解"),
+                track_en=str(b.get("track_en") or "Multimodal QA"),
+                peak_sota=b.get("peak_sota"),
+                slope_3m_pp=b.get("slope_3m_pp"),
+                months_50_to_70=b.get("months_50_to_70"),
+                latest_date=b.get("latest_date"),
+                demand_key="eval_bench",
+                note_zh=n_zh,
+                note_en=n_en,
+            )
+
+    # 6c. P2 Stanford MedHELM clinical medical benchmarks (0-100% absolute accuracy / EM only)
+    if isinstance(medhelm_data, Mapping) and medhelm_data.get("status") in (
+        "ok",
+        "degraded_fallback",
+    ):
+        for b in medhelm_data.get("benchmarks") or []:
+            if not isinstance(b, Mapping) or b.get("peak_sota") is None:
+                continue
+            _add_pct_item(
+                item_id=str(b.get("id") or ""),
+                name=str(b.get("name") or ""),
+                source_id="medhelm",
+                source_label=str(b.get("source_label") or "Stanford MedHELM"),
+                track_zh=str(b.get("track_zh") or "临床医疗评测"),
+                track_en=str(b.get("track_en") or "Clinical Medical Eval"),
+                peak_sota=b.get("peak_sota"),
+                slope_3m_pp=b.get("slope_3m_pp"),
+                months_50_to_70=b.get("months_50_to_70"),
+                latest_date=b.get("latest_date"),
+                demand_key="medical",
+                note_zh=str(b.get("note_zh") or ""),
+                note_en=str(b.get("note_en") or ""),
+            )
+
     low_sat = sorted(
         [x for x in pct_items if x["quadrant"] == "low_saturation"],
         key=lambda x: (x["peak_sota"], x["name"]),
@@ -2640,6 +2868,24 @@ _KM_CANONICAL_ALIASES: dict[str, str] = {
     "terminalbench41": "terminal_bench",
     "financeagent": "finance_agent",
     "financeagentv2": "finance_agent",
+    "mmbenchcnv11": "mmbench_cn",
+    "mmbenchtestcnv11": "mmbench_cn",
+    "mmbenchcn": "mmbench_cn",
+    "ccbench": "ccbench",
+    "ocrbench": "ocrbench",
+    "ocrbenchv2zh": "ocrbench_v2_zh",
+    "hallusionbench": "hallusionbench",
+    "mmvet": "mmvet",
+    "blink": "blink",
+    "mathvision": "mathvision",
+    "mmmupro": "mmmu_pro",
+    "medcalcbench": "medcalc_bench",
+    "ehrsql": "ehrsql",
+    "medec": "medec",
+    "ehrshot": "ehrshot",
+    "pubmedqa": "pubmedqa",
+    "medqa": "medqa",
+    "medmcqa": "medmcqa",
 }
 
 _KM_EXCLUDED_SLUGS: frozenset[str] = frozenset(
@@ -2648,6 +2894,9 @@ _KM_EXCLUDED_SLUGS: frozenset[str] = frozenset(
         "videommev2",
         "swebenchpro",
         "cuabench",
+        "ceval",
+        "chinesesimpleqa",
+        "cmmlu",
     }
 )
 
@@ -2696,19 +2945,24 @@ def _build_multi_source_km(
     osworld_v2_data: Optional[Mapping[str, Any]],
     kernelbench_data: Optional[Mapping[str, Any]],
     cybergym_data: Optional[Mapping[str, Any]],
+    opencompass_vlm_data: Optional[Mapping[str, Any]] = None,
+    medhelm_data: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Build P1 deduplicated multi-source Kaplan-Meier survival analysis (release -> 70%).
+    """Build P1/P2 deduplicated multi-source Kaplan-Meier survival analysis (release -> 70%).
 
     Combines cleaned Epoch Full KM records (updating stale OSWorld 2.0 censoring dates from
     the live first-party OSWorld-V2 feed) with unique verified non-Epoch benchmarks from
-    already-downloaded Every Eval Ever (cleaned dates) and first-party P1/P3 feeds.
-    Strictly excludes Video-MME, anomalous paperswithcode/swe-bench-pro, and overlapping
-    benchmarks already counted in Epoch Full.
+    Every Eval Ever (cleaned dates), first-party P1/P3 feeds, and P2 commercial-safe
+    percentage sources (OpenCompass / VLMEvalKit and Stanford MedHELM).
+    Strictly excludes non-percentage METR Time Horizons, Video-MME, anomalous
+    paperswithcode/swe-bench-pro, non-commercial datasets, left-truncated legacy events,
+    and overlapping benchmarks already counted in Epoch Full.
     """
     records: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
     censoring_updates: list[dict[str, Any]] = []
     retro_excluded: list[str] = []
+    left_truncated_excluded: list[str] = []
     dedup_skipped: list[str] = []
 
     osw_live_dt = (
@@ -2762,6 +3016,7 @@ def _build_multi_source_km(
         latest_date_raw: Any,
         peak_sota: Any,
         km_domain: str,
+        earliest_date_raw: Any = None,
     ) -> None:
         ckey = _canonical_km_key(name)
         if not ckey or ckey in _KM_EXCLUDED_SLUGS:
@@ -2777,11 +3032,17 @@ def _build_multi_source_km(
             return
         c70_d = _parse_km_date(cross_70_raw)
         lat_d = _parse_km_date(latest_date_raw)
+        ear_d = _parse_km_date(earliest_date_raw)
 
         if c70_d is not None:
             diff = (c70_d - rel_d).days / 30.44
             if diff < 0:
                 retro_excluded.append(name)
+                return
+            # Left-truncation guard: if the VERY FIRST evaluated model already exceeded 70%
+            # more than 6 months after benchmark release, we missed the true crossing date.
+            if ear_d is not None and c70_d == ear_d and (ear_d - rel_d).days > 180:
+                left_truncated_excluded.append(name)
                 return
             dur = round(diff, 2)
             is_ev = True
@@ -2899,6 +3160,37 @@ def _build_multi_source_km(
                 latest_date_raw=b.get("latest_date"),
                 peak_sota=b.get("peak_sota"),
                 km_domain=str(b.get("km_domain") or "NLP_Knowledge"),
+                earliest_date_raw=b.get("earliest_date"),
+            )
+
+    # 4. P2 commercial-safe OpenCompass / VLMEvalKit & Stanford MedHELM percentage benchmarks
+    #    (METR Time Horizons is non-percentage minutes and NEVER enters KM!)
+    for p2_sid, p2_payload in (
+        ("opencompass_vlm", opencompass_vlm_data),
+        ("medhelm", medhelm_data),
+    ):
+        if not isinstance(p2_payload, Mapping) or p2_payload.get("status") not in (
+            "ok",
+            "degraded_fallback",
+        ):
+            continue
+        for b in p2_payload.get("benchmarks") or []:
+            if not isinstance(b, Mapping):
+                continue
+            if int(b.get("n_dated_points") or 0) < 5:
+                continue
+            rel_raw = b.get("release_date")
+            if not rel_raw:
+                continue
+            _add_external_km_candidate(
+                name=str(b.get("name") or ""),
+                source_id=p2_sid,
+                release_date_raw=rel_raw,
+                cross_70_raw=b.get("cross_70_date"),
+                latest_date_raw=b.get("latest_date"),
+                peak_sota=b.get("peak_sota"),
+                km_domain=str(b.get("km_domain") or "Vertical_Domain"),
+                earliest_date_raw=b.get("earliest_date"),
             )
 
     # Assemble cohort-level KM & Log-Rank statistics matching benchmark_saturation.cohorts schema
@@ -2999,6 +3291,7 @@ def _build_multi_source_km(
         "domain_breakdown": dict(sorted(Counter(str(r["km_domain"]) for r in records).items())),
         "censoring_date_updates": censoring_updates,
         "retrospective_excluded": sorted(set(retro_excluded)),
+        "left_truncated_excluded": sorted(set(left_truncated_excluded)),
         "dedup_skipped_overlap": sorted(set(dedup_skipped)),
         "recommended_website_usage": {
             "default_primary_path": "benchmark_saturation.cohorts",
@@ -3068,10 +3361,35 @@ def _build_dynamic_scope_note(
     ep_med_zh = f"，2025–2026 单源中位 {ep_lat_med:.1f} 个月" if ep_lat_med is not None else ""
     ep_med_en = f", 2025–2026 single-source median {ep_lat_med:.1f} mo" if ep_lat_med is not None else ""
 
+    sh_sources = source_health.get("sources") if isinstance(source_health.get("sources"), Mapping) else {}
+    has_p2_in_health = any(
+        k in sh_sources for k in ("opencompass_vlm", "medhelm", "metr_time_horizons")
+    )
+    p2_list_zh = (
+        "、OpenCompass / VLMEvalKit、Stanford MedHELM 与 METR Time Horizons（非百分比任务时长独立副面板）"
+        if has_p2_in_health
+        else ""
+    )
+    p2_list_en = (
+        ", OpenCompass / VLMEvalKit, Stanford MedHELM, and METR Time Horizons (isolated non-percentage duration panel)"
+        if has_p2_in_health
+        else ""
+    )
+    p2_cov_zh = (
+        "、MMBench-CN / CCBench / OCRBench v2 (ZH) 与 Stanford MedHELM（MedCalc-Bench、EHRSQL、MEDEC）等中文多模态与临床医疗基准"
+        if has_p2_in_health
+        else "等中文及垂直基准"
+    )
+    p2_cov_en = (
+        ", MMBench-CN / CCBench / OCRBench v2 (ZH), and Stanford MedHELM clinical tasks (MedCalc-Bench, EHRSQL, MEDEC) "
+        if has_p2_in_health
+        else " "
+    )
+
     zh = (
         f"基于 {leaf_bench} 个独立公开基准源（{collectors_bench} 个采集器，含 Epoch AI、Every Eval Ever、SWE-bench、SWE-rebench V2、"
         f"AndroidWorld、MCPMark Verified、ARC Prize、LiveBench 2.0、Sierra τ-bench / τ-Voice v2、LMArena Agent、Terminal-Bench、"
-        f"OSWorld-V2、KernelBench 与 CyberGym / CyberBinGym）及 {demand_cnt} 类匿名聚合需求侧源（行业公开招聘板与专家任务市场，共 {leaf_total} 个独立源）持续追踪；"
+        f"OSWorld-V2、KernelBench、CyberGym / CyberBinGym{p2_list_zh}）及 {demand_cnt} 类匿名聚合需求侧源（行业公开招聘板与专家任务市场，共 {leaf_total} 个独立源）持续追踪；"
         "各上游源均逐源保留并标注其原始许可（尚未公开声明数据条款者如实标注为待核实，不对汇总层整体套用单一许可）。"
         "全口径采用统一 70% 饱和线：主口径为「发布 → 跨过 70%」Kaplan-Meier 右删失生存中位寿命（Greenwood 95% CI，排除发布前已过 70% 的追溯评测并过滤 superseded_by 与同家族重复），"
         "辅口径为「50%→70%」起飞爬坡速度（KM 校正并纳入 0 天突破）；上游报告标准误者按 stderr ≤ 5% 且跨线幅度 ≥ 1.5σ 校验，未报告标准误者默认保留并在方法论审计中如实列明。"
@@ -3079,7 +3397,7 @@ def _build_dynamic_scope_note(
         f"样本边界与稳健性说明：默认 KM 生存曲线基于 Epoch AI 全集（含恢复的 non-ECI 基准与 CMU TheAgentCompany，已去重，三代共 n={ep_tot}，"
         f"2019–2022 为 n={ep_n_19}、2023–2024 为 n={ep_n_23}、2025–2026 为 n={ep_n_25}{ep_med_zh}；"
         f"Log-Rank p 值对应首尾队列比较，相邻年代差异单独披露）{ms_clause_zh}。"
-        "4PL IRT 能力斜率象限仅覆盖 Epoch ECI 拟合子集；虽已补入 BrowseComp-ZH、Global-MMLU-Lite、HealthBench Hard、Legal Research Bench 与 Finance Agent v2 等中文及垂直基准，"
+        f"4PL IRT 能力斜率象限仅覆盖 Epoch ECI 拟合子集；虽已补入 BrowseComp-ZH、Global-MMLU-Lite、HealthBench Hard、Legal Research Bench、Finance Agent v2{p2_cov_zh}，"
         "全站整体与需求侧信号仍以英文公开评测与海外市场为主，且 2025–2026 队列中 2026 年发布基准观察期仅 0–12 个月（短窗口易放大早期快饱和事件权重，已拆分 2025 vs 2026 窗口披露）。"
         "敏感性检验表明：「2023 年后公开基准寿命较 2019–2022 显著缩短」的大方向稳健，但多源并入高难与垂直基准后 2025–2026 综合中位寿命长于单源点估计，"
         "且 2023–2024 至 2025–2026 段的二次加速幅度对样本构成敏感，请结合下方单基准分赛道数据综合解读。"
@@ -3087,7 +3405,7 @@ def _build_dynamic_scope_note(
     en = (
         f"Continuously compiled from {leaf_bench} independent public benchmark feeds ({collectors_bench} collectors covering Epoch AI, "
         "Every Eval Ever, SWE-bench, SWE-rebench V2, AndroidWorld, MCPMark Verified, ARC Prize, LiveBench 2.0, "
-        "Sierra τ-bench / τ-Voice v2, LMArena Agent, Terminal-Bench, OSWorld-V2, KernelBench, and CyberGym / CyberBinGym) "
+        f"Sierra τ-bench / τ-Voice v2, LMArena Agent, Terminal-Bench, OSWorld-V2, KernelBench, CyberGym / CyberBinGym{p2_list_en}) "
         f"plus {demand_cnt} anonymized demand feeds (public hiring boards and a specialist task marketplace; {leaf_total} independent sources total). "
         "Each upstream feed retains its own original license record (unverified leaderboard data terms are explicitly marked rather than assumed, "
         "with no blanket license applied to the combined bundle). Panels use a unified 70% saturation threshold: the primary metric reports "
@@ -3100,7 +3418,8 @@ def _build_dynamic_scope_note(
         f"benchmarks and CMU TheAgentCompany; n={ep_tot} across 2019–2022 n={ep_n_19}, 2023–2024 n={ep_n_23}, 2025–2026 n={ep_n_25}{ep_med_en}; "
         f"headline log-rank p-values compare 2019–2022 vs. 2025–2026 with adjacent-cohort tests disclosed separately){ms_clause_en}. "
         "The 4PL IRT capability-slope quadrant covers only Epoch's ECI-fitted subset. Although Chinese-native (BrowseComp-ZH), multilingual "
-        "(Global-MMLU-Lite), and clinical/legal/finance benchmarks (HealthBench Hard, Legal Research Bench, Finance Agent v2) have been added, "
+        "(Global-MMLU-Lite), and clinical/legal/finance benchmarks (HealthBench Hard, Legal Research Bench, Finance Agent v2)"
+        f"{p2_cov_en}have been added, "
         "overall benchmark and demand coverage remains skewed toward English benchmarks and international hiring/task boards, and 2026 releases "
         "within the 2025–2026 cohort have only 0–12 months of follow-up (disclosed via an explicit 2025 vs. 2026 window split). Sensitivity checks "
         "confirm that post-2023 shelf-life compression versus 2019–2022 is directionally robust, whereas expanding to unsaturated hard and vertical "
@@ -3126,6 +3445,9 @@ def build_halflife_snapshot(
     kernelbench_data: Optional[Mapping[str, Any]] = None,
     cybergym_data: Optional[Mapping[str, Any]] = None,
     generational_anchors_data: Optional[Mapping[str, Any]] = None,
+    opencompass_vlm_data: Optional[Mapping[str, Any]] = None,
+    medhelm_data: Optional[Mapping[str, Any]] = None,
+    metr_horizons_data: Optional[Mapping[str, Any]] = None,
     snapshot_date: Optional[str] = None,
 ) -> dict[str, Any]:
     """Assemble and sanitize the unified cross-repo ``halflife_snapshot.json`` payload."""
@@ -3188,6 +3510,16 @@ def build_halflife_snapshot(
                 "mcpmark_verified": "https://mcpmark.ai/leaderboard/verified",
             }
         )
+    p2_sources_present = any(
+        x is not None for x in (opencompass_vlm_data, medhelm_data, metr_horizons_data)
+    )
+    if p2_sources_present:
+        if opencompass_vlm_data is not None:
+            source_urls["opencompass_vlm"] = "https://rank.opencompass.org.cn/leaderboard-multimodal"
+        if medhelm_data is not None:
+            source_urls["medhelm"] = "https://crfm.stanford.edu/helm/medhelm/latest/"
+        if metr_horizons_data is not None:
+            source_urls["metr_time_horizons"] = "https://metr.org/time-horizons/"
 
     latest_eval_candidates = [
         d
@@ -3203,6 +3535,9 @@ def build_halflife_snapshot(
             (kernelbench_data or {}).get("latest_eval_date"),
             (cybergym_data or {}).get("latest_eval_date"),
             (generational_anchors_data or {}).get("latest_eval_date"),
+            (opencompass_vlm_data or {}).get("latest_eval_date"),
+            (medhelm_data or {}).get("latest_eval_date"),
+            (metr_horizons_data or {}).get("latest_eval_date"),
         )
         if d
     ]
@@ -3222,6 +3557,16 @@ def build_halflife_snapshot(
         )
     else:
         src_attr = "Epoch AI (CC BY 4.0) & SWE-bench Public Leaderboard"
+    if p2_sources_present:
+        p2_attr_parts: list[str] = []
+        if opencompass_vlm_data is not None:
+            p2_attr_parts.append("OpenCompass / VLMEvalKit (Apache 2.0 framework)")
+        if medhelm_data is not None:
+            p2_attr_parts.append("Stanford MedHELM (Apache 2.0)")
+        if metr_horizons_data is not None:
+            p2_attr_parts.append("METR Time Horizons (CC BY 4.0)")
+        if p2_attr_parts:
+            src_attr = f"{src_attr}, {', '.join(p2_attr_parts)}"
 
     # Enrich cohorts with interquartile range (IQR) when values_50_to_70 are present
     enriched_cohorts: list[dict[str, Any]] = []
@@ -3280,6 +3625,12 @@ def build_halflife_snapshot(
         cybergym_data=cybergym_data,
         generational_anchors_data=generational_anchors_data,
     )
+    p2_benchmarks = _build_p2_benchmarks_block(
+        opencompass_vlm_data=opencompass_vlm_data,
+        medhelm_data=medhelm_data,
+        metr_horizons_data=metr_horizons_data,
+    )
+    time_horizon_panel = _build_time_horizon_panel(metr_horizons_data)
     generational_compression = _build_generational_compression(arc_prize_data, tau_bench_data)
     generational_swimlanes = _build_generational_swimlanes(
         epoch_data=epoch,
@@ -3321,6 +3672,8 @@ def build_halflife_snapshot(
         kernelbench_data=kernelbench_data,
         cybergym_data=cybergym_data,
         generational_anchors_data=generational_anchors_data,
+        opencompass_vlm_data=opencompass_vlm_data,
+        medhelm_data=medhelm_data,
     )
     demand_highlights = _build_demand_highlights(ats, marketplace)
 
@@ -3339,6 +3692,9 @@ def build_halflife_snapshot(
             "kernelbench": kernelbench_data,
             "cybergym": cybergym_data,
             "generational_anchors": generational_anchors_data,
+            "opencompass_vlm": opencompass_vlm_data,
+            "medhelm": medhelm_data,
+            "metr_time_horizons": metr_horizons_data,
         },
         demand_sources={
             "ats": ats_data,
@@ -3354,6 +3710,8 @@ def build_halflife_snapshot(
         osworld_v2_data=osworld_v2_data,
         kernelbench_data=kernelbench_data,
         cybergym_data=cybergym_data,
+        opencompass_vlm_data=opencompass_vlm_data,
+        medhelm_data=medhelm_data,
     )
     dynamic_scope_note = _build_dynamic_scope_note(epoch, multi_source_km, source_health)
 
@@ -3368,7 +3726,9 @@ def build_halflife_snapshot(
         "benchmark_saturation": benchmark_block,
         "multi_source_km": multi_source_km,
         "p1_benchmarks": p1_benchmarks,
+        "p2_benchmarks": p2_benchmarks,
         "p3_benchmarks": p3_benchmarks,
+        "time_horizon_panel": time_horizon_panel,
         "slope_sota_quadrant": slope_sota_quadrant,
         "generational_swimlanes": generational_swimlanes,
         "environment_rotation": environment_rotation,
@@ -3583,6 +3943,22 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
                 d3 = f"（近3月 {at['delta_3m']:+.1f}pp）" if at.get("delta_3m") is not None else ""
                 arena_parts.append(f"{at['name']} {at['latest_top_score']}%{d3}")
             lines.append("- **LMArena Agent 斜率参考（已去除 WebDev Elo 干扰）**：" + "；".join(arena_parts))
+        th_panel = snapshot.get("time_horizon_panel") or {}
+        if isinstance(th_panel, Mapping) and th_panel.get("status") in ("ok", "degraded_fallback"):
+            p50 = th_panel.get("peak_p50_horizon") or {}
+            p80 = th_panel.get("peak_p80_horizon") or {}
+            dbl = th_panel.get("doubling_time") or {}
+            if p50.get("hours") is not None:
+                p80_str = f" / 80% 视界 {p80['hours']} 小时" if p80.get("hours") is not None else ""
+                dbl_str = (
+                    f"，2023 年以来倍增周期约 {dbl['from_2023_days']} 天（{dbl.get('from_2023_months')} 个月）"
+                    if dbl.get("from_2023_days") is not None
+                    else ""
+                )
+                lines.append(
+                    f"- **METR 时间视界独立副面板（CC BY 4.0 · 非百分比量纲）**："
+                    f"前沿模型 50% 自主任务视界达 **{p50['hours']} 小时**（{p50.get('minutes')} 分钟）{p80_str}{dbl_str}"
+                )
         lines.append("")
 
     section_text = "\n".join(lines).strip() + "\n"

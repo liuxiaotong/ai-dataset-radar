@@ -54,6 +54,9 @@ from scrapers.benchmarks import (
     KernelBenchScraper,
     LiveBenchScraper,
     LMArenaScraper,
+    MedHELMScraper,
+    METRHorizonsScraper,
+    OpenCompassVLMScraper,
     OSWorldV2Scraper,
     TauBenchScraper,
     TerminalBenchScraper,
@@ -67,7 +70,7 @@ from utils.logging_config import get_logger
 
 logger = get_logger("refresh_observatory")
 
-BENCHMARK_SOURCE_KEYS: tuple[str, ...] = (
+CORE_BENCHMARK_SOURCE_KEYS: tuple[str, ...] = (
     "epoch_ai",
     "swebench",
     "every_eval_ever",
@@ -81,8 +84,15 @@ BENCHMARK_SOURCE_KEYS: tuple[str, ...] = (
     "cybergym",
     "generational_anchors",
 )
+P2_BENCHMARK_SOURCE_KEYS: tuple[str, ...] = (
+    "opencompass_vlm",
+    "medhelm",
+    "metr_time_horizons",
+)
+BENCHMARK_SOURCE_KEYS: tuple[str, ...] = CORE_BENCHMARK_SOURCE_KEYS + P2_BENCHMARK_SOURCE_KEYS
 CORE_REQUIRED_SOURCES: tuple[str, ...] = ("epoch_ai", "every_eval_ever")
 DEFAULT_MIN_BENCHMARK_OK = 10
+DEFAULT_MIN_BENCHMARK_OK_P2 = 12
 DEFAULT_HEARTBEAT_DAYS = 7
 
 # Thresholds for Gate 3 anomaly jump circuit breaker
@@ -155,7 +165,7 @@ def _load_yaml_config(config_path: Path) -> dict[str, Any]:
 
 
 def _extract_benchmark_statuses(snapshot: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """Extract normalized status records for all 12 benchmark feeds from a snapshot."""
+    """Extract normalized status records for all benchmark feeds (12 legacy or 15 with P2)."""
     out: dict[str, dict[str, Any]] = {}
     sh_sources = ((snapshot.get("source_health") or {}).get("sources") or {}) if isinstance(
         snapshot.get("source_health"), Mapping
@@ -165,6 +175,9 @@ def _extract_benchmark_statuses(snapshot: Mapping[str, Any]) -> dict[str, dict[s
     swe = bench.get("swebench_summary") if isinstance(bench.get("swebench_summary"), Mapping) else {}
     p1_sources = ((snapshot.get("p1_benchmarks") or {}).get("sources") or {}) if isinstance(
         snapshot.get("p1_benchmarks"), Mapping
+    ) else {}
+    p2_sources = ((snapshot.get("p2_benchmarks") or {}).get("sources") or {}) if isinstance(
+        snapshot.get("p2_benchmarks"), Mapping
     ) else {}
     p3_sources = ((snapshot.get("p3_benchmarks") or {}).get("sources") or {}) if isinstance(
         snapshot.get("p3_benchmarks"), Mapping
@@ -183,9 +196,19 @@ def _extract_benchmark_statuses(snapshot: Mapping[str, Any]) -> dict[str, dict[s
         "kernelbench": p3_sources.get("kernelbench"),
         "cybergym": p3_sources.get("cybergym"),
         "generational_anchors": p3_sources.get("generational_anchors"),
+        "opencompass_vlm": p2_sources.get("opencompass_vlm"),
+        "medhelm": p2_sources.get("medhelm"),
+        "metr_time_horizons": p2_sources.get("metr_time_horizons"),
     }
 
-    for key in BENCHMARK_SOURCE_KEYS:
+    has_p2 = any(
+        (k in sh_sources and isinstance(sh_sources.get(k), Mapping))
+        or isinstance(p2_sources.get(k), Mapping)
+        for k in P2_BENCHMARK_SOURCE_KEYS
+    )
+    active_keys = BENCHMARK_SOURCE_KEYS if has_p2 else CORE_BENCHMARK_SOURCE_KEYS
+
+    for key in active_keys:
         src = sh_sources.get(key) if isinstance(sh_sources.get(key), Mapping) else lookup.get(key)
         if not isinstance(src, Mapping):
             out[key] = {
@@ -245,14 +268,28 @@ def validate_gate1_schema_and_sanitization(snapshot: Mapping[str, Any]) -> list[
     else:
         errors.append("invalid_scope_note_block")
 
-    # Custom System tau3 must NEVER carry single-model consistency_decay
+    # Custom System tau3 must NEVER carry single-model consistency_decay;
+    # non-percentage METR Time Horizons must NEVER enter 0-100% saturation quadrants or KM.
     quads = snapshot.get("saturation_quadrants")
     if isinstance(quads, Mapping):
         for band in ("low_saturation", "climbing", "warning", "near_saturated"):
             for item in quads.get(band) or []:
-                if isinstance(item, Mapping) and "Custom System" in str(item.get("name") or ""):
+                if not isinstance(item, Mapping):
+                    continue
+                if "Custom System" in str(item.get("name") or ""):
                     if item.get("consistency_decay") is not None:
                         errors.append("custom_system_tau3_has_consistency_decay")
+                if (
+                    str(item.get("source_id") or "") == "metr_time_horizons"
+                    or str(item.get("metric_unit") or "") == "minutes"
+                ):
+                    errors.append(f"non_pct_time_horizon_leaked_into_quadrant:{band}")
+
+    ms_km = snapshot.get("multi_source_km")
+    if isinstance(ms_km, Mapping):
+        sb = ms_km.get("source_breakdown")
+        if isinstance(sb, Mapping) and sb.get("metr_time_horizons"):
+            errors.append("non_pct_time_horizon_leaked_into_multi_source_km")
 
     # Website banned English copy literalism check
     serialized_low = json.dumps(snapshot, ensure_ascii=False).lower()
@@ -276,10 +313,16 @@ def validate_gate1_schema_and_sanitization(snapshot: Mapping[str, Any]) -> list[
 def validate_gate2_source_coverage(
     snapshot: Mapping[str, Any],
     *,
-    min_benchmark_ok: int = DEFAULT_MIN_BENCHMARK_OK,
+    min_benchmark_ok: Optional[int] = None,
 ) -> tuple[list[str], dict[str, Any]]:
-    """Gate 2: Core sources (Epoch AI / Every Eval Ever) must be ``ok`` and >=10/12 benchmarks ``ok``."""
+    """Gate 2: Core sources (Epoch AI / Every Eval Ever) must be ``ok`` and >= threshold ok."""
     statuses = _extract_benchmark_statuses(snapshot)
+    total_sources = len(statuses)
+    effective_min_ok = (
+        min_benchmark_ok
+        if min_benchmark_ok is not None
+        else (DEFAULT_MIN_BENCHMARK_OK_P2 if total_sources > len(CORE_BENCHMARK_SOURCE_KEYS) else DEFAULT_MIN_BENCHMARK_OK)
+    )
     ok_sources = [
         k for k, v in statuses.items() if v["status"] == "ok" and not v["is_stale_fallback"]
     ]
@@ -296,15 +339,16 @@ def validate_gate2_source_coverage(
                 f"core_source_not_ok:{core} (status={info.get('status')}, reason={info.get('degrade_reason') or 'unknown'})"
             )
 
-    if len(ok_sources) < min_benchmark_ok:
+    if len(ok_sources) < effective_min_ok:
         errors.append(
-            f"benchmark_coverage_below_threshold: {len(ok_sources)}/{len(BENCHMARK_SOURCE_KEYS)} ok "
-            f"(required >= {min_benchmark_ok}; degraded={degraded_sources}, unavailable={unavailable_sources})"
+            f"benchmark_coverage_below_threshold: {len(ok_sources)}/{total_sources} ok "
+            f"(required >= {effective_min_ok}; degraded={degraded_sources}, unavailable={unavailable_sources})"
         )
 
     metrics = {
-        "benchmark_sources_total": len(BENCHMARK_SOURCE_KEYS),
+        "benchmark_sources_total": total_sources,
         "benchmark_sources_ok_count": len(ok_sources),
+        "min_benchmark_ok_required": effective_min_ok,
         "ok_sources": ok_sources,
         "degraded_sources": degraded_sources,
         "unavailable_sources": unavailable_sources,
@@ -534,7 +578,7 @@ def evaluate_observatory_gates(
     snapshot: Mapping[str, Any],
     baseline_snapshot: Optional[Mapping[str, Any]] = None,
     *,
-    min_benchmark_ok: int = DEFAULT_MIN_BENCHMARK_OK,
+    min_benchmark_ok: Optional[int] = None,
     heartbeat_days: int = DEFAULT_HEARTBEAT_DAYS,
     force_pr: bool = False,
 ) -> dict[str, Any]:
@@ -670,6 +714,21 @@ async def collect_observatory_sources(
             if (bench_cfg.get("generational_anchors") or {}).get("enabled", True)
             else None
         )
+        opencompass_vlm_scraper = (
+            OpenCompassVLMScraper(cfg, http_client=client)
+            if (bench_cfg.get("opencompass_vlm") or {}).get("enabled", True)
+            else None
+        )
+        medhelm_scraper = (
+            MedHELMScraper(cfg, http_client=client)
+            if (bench_cfg.get("medhelm") or {}).get("enabled", True)
+            else None
+        )
+        metr_horizons_scraper = (
+            METRHorizonsScraper(cfg, http_client=client)
+            if (bench_cfg.get("metr_time_horizons") or {}).get("enabled", True)
+            else None
+        )
         ats_tracker = (
             ATSJobsTracker(cfg, http_client=client)
             if ats_cfg.get("enabled", True)
@@ -681,29 +740,54 @@ async def collect_observatory_sources(
             else None
         )
 
+        source_timings: dict[str, float] = {}
+
+        async def _timed_call(src_key: str, coro: Any) -> Any:
+            t0 = time.monotonic()
+            try:
+                return await coro
+            finally:
+                source_timings[src_key] = round(time.monotonic() - t0, 2)
+
         # Stage 1: fetch independent benchmark feeds concurrently
         stage1_tasks: dict[str, Any] = {}
         if epoch_scraper:
-            stage1_tasks["epoch_ai"] = epoch_scraper.fetch(snapshot_date=snapshot_date)
+            stage1_tasks["epoch_ai"] = _timed_call("epoch_ai", epoch_scraper.fetch(snapshot_date=snapshot_date))
         if swebench_scraper:
-            stage1_tasks["swebench"] = swebench_scraper.fetch(snapshot_date=snapshot_date)
+            stage1_tasks["swebench"] = _timed_call("swebench", swebench_scraper.fetch(snapshot_date=snapshot_date))
         if eee_scraper:
-            stage1_tasks["every_eval_ever"] = eee_scraper.fetch(snapshot_date=snapshot_date)
+            stage1_tasks["every_eval_ever"] = _timed_call("every_eval_ever", eee_scraper.fetch(snapshot_date=snapshot_date))
         if tau_bench_scraper:
-            stage1_tasks["tau_bench"] = tau_bench_scraper.fetch(snapshot_date=snapshot_date)
+            stage1_tasks["tau_bench"] = _timed_call("tau_bench", tau_bench_scraper.fetch(snapshot_date=snapshot_date))
         if lmarena_scraper:
-            stage1_tasks["lmarena"] = lmarena_scraper.fetch(snapshot_date=snapshot_date)
+            stage1_tasks["lmarena"] = _timed_call("lmarena", lmarena_scraper.fetch(snapshot_date=snapshot_date))
         if terminal_bench_scraper:
-            stage1_tasks["terminal_bench"] = terminal_bench_scraper.fetch(snapshot_date=snapshot_date)
+            stage1_tasks["terminal_bench"] = _timed_call("terminal_bench", terminal_bench_scraper.fetch(snapshot_date=snapshot_date))
         if osworld_v2_scraper:
-            stage1_tasks["osworld_v2"] = osworld_v2_scraper.fetch(snapshot_date=snapshot_date)
+            stage1_tasks["osworld_v2"] = _timed_call("osworld_v2", osworld_v2_scraper.fetch(snapshot_date=snapshot_date))
         if kernelbench_scraper:
-            stage1_tasks["kernelbench"] = kernelbench_scraper.fetch(snapshot_date=snapshot_date)
+            stage1_tasks["kernelbench"] = _timed_call("kernelbench", kernelbench_scraper.fetch(snapshot_date=snapshot_date))
         if cybergym_scraper:
-            stage1_tasks["cybergym"] = cybergym_scraper.fetch(snapshot_date=snapshot_date)
+            stage1_tasks["cybergym"] = _timed_call("cybergym", cybergym_scraper.fetch(snapshot_date=snapshot_date))
         if generational_anchors_scraper:
-            stage1_tasks["generational_anchors"] = generational_anchors_scraper.fetch(
-                snapshot_date=snapshot_date
+            stage1_tasks["generational_anchors"] = _timed_call(
+                "generational_anchors",
+                generational_anchors_scraper.fetch(snapshot_date=snapshot_date),
+            )
+        if opencompass_vlm_scraper:
+            stage1_tasks["opencompass_vlm"] = _timed_call(
+                "opencompass_vlm",
+                opencompass_vlm_scraper.fetch(snapshot_date=snapshot_date),
+            )
+        if medhelm_scraper:
+            stage1_tasks["medhelm"] = _timed_call(
+                "medhelm",
+                medhelm_scraper.fetch(snapshot_date=snapshot_date),
+            )
+        if metr_horizons_scraper:
+            stage1_tasks["metr_time_horizons"] = _timed_call(
+                "metr_time_horizons",
+                metr_horizons_scraper.fetch(snapshot_date=snapshot_date),
             )
 
         results: dict[str, Any] = {}
@@ -726,24 +810,36 @@ async def collect_observatory_sources(
         with RadarDatabase(str(db_path)) as db:
             stage2_tasks: dict[str, Any] = {}
             if arc_prize_scraper:
-                stage2_tasks["arc_prize"] = arc_prize_scraper.fetch(
-                    snapshot_date=snapshot_date,
-                    model_release_dates=release_dates_map,
+                stage2_tasks["arc_prize"] = _timed_call(
+                    "arc_prize",
+                    arc_prize_scraper.fetch(
+                        snapshot_date=snapshot_date,
+                        model_release_dates=release_dates_map,
+                    ),
                 )
             if livebench_scraper:
-                stage2_tasks["livebench_v2"] = livebench_scraper.fetch(
-                    snapshot_date=snapshot_date,
-                    model_release_dates=release_dates_map,
+                stage2_tasks["livebench_v2"] = _timed_call(
+                    "livebench_v2",
+                    livebench_scraper.fetch(
+                        snapshot_date=snapshot_date,
+                        model_release_dates=release_dates_map,
+                    ),
                 )
             if ats_tracker:
                 ats_tracker._db = db
-                stage2_tasks["ats"] = ats_tracker.fetch_all(
-                    snapshot_date=snapshot_date, persist_db=True
+                stage2_tasks["ats"] = _timed_call(
+                    "ats",
+                    ats_tracker.fetch_all(
+                        snapshot_date=snapshot_date, persist_db=True
+                    ),
                 )
             if marketplace_tracker:
                 marketplace_tracker._db = db
-                stage2_tasks["expert_marketplace"] = marketplace_tracker.fetch(
-                    snapshot_date=snapshot_date, persist_db=True
+                stage2_tasks["expert_marketplace"] = _timed_call(
+                    "expert_marketplace",
+                    marketplace_tracker.fetch(
+                        snapshot_date=snapshot_date, persist_db=True
+                    ),
                 )
 
             if stage2_tasks:
@@ -771,6 +867,9 @@ async def collect_observatory_sources(
                 kernelbench_data=results.get("kernelbench"),
                 cybergym_data=results.get("cybergym"),
                 generational_anchors_data=results.get("generational_anchors"),
+                opencompass_vlm_data=results.get("opencompass_vlm"),
+                medhelm_data=results.get("medhelm"),
+                metr_horizons_data=results.get("metr_time_horizons"),
                 snapshot_date=snapshot_date,
             )
 
@@ -784,6 +883,7 @@ async def collect_observatory_sources(
         return {
             "snapshot": snapshot,
             "sources": results,
+            "source_timings_seconds": source_timings,
             "elapsed_seconds": elapsed,
         }
     finally:
@@ -1106,7 +1206,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--baseline-snapshot", default=None, help="Explicit baseline .halflife_snapshot.json path")
     parser.add_argument("--output", default=None, help="Write generated halflife_snapshot.json here")
     parser.add_argument("--summary-out", default=None, help="Write gate validation summary JSON here")
-    parser.add_argument("--min-benchmark-ok", type=int, default=DEFAULT_MIN_BENCHMARK_OK)
+    parser.add_argument("--min-benchmark-ok", type=int, default=None)
     parser.add_argument("--heartbeat-days", type=int, default=DEFAULT_HEARTBEAT_DAYS)
     parser.add_argument("--dry-run", action="store_true", help="Collect & validate only; never push or open PR")
     parser.add_argument("--open-pr", action="store_true", help="Open pure-data PR on website if gates allow")
@@ -1172,6 +1272,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     summary_payload = {
         "snapshot_date": snap_date,
         "elapsed_seconds": elapsed,
+        "source_timings_seconds": collected.get("source_timings_seconds") or {},
         "snapshot_path": str(out_path),
         "baseline_path": str(baseline_path) if baseline_path else None,
         "gate_report": gate_report,

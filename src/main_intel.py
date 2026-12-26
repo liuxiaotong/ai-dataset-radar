@@ -55,6 +55,9 @@ from scrapers.benchmarks import (
     KernelBenchScraper,
     LiveBenchScraper,
     LMArenaScraper,
+    MedHELMScraper,
+    METRHorizonsScraper,
+    OpenCompassVLMScraper,
     OSWorldV2Scraper,
     TauBenchScraper,
     TerminalBenchScraper,
@@ -2034,6 +2037,21 @@ async def async_main(args):
             if bench_enabled and (bench_cfg.get("generational_anchors") or {}).get("enabled", True)
             else None
         )
+        opencompass_vlm_scraper = (
+            OpenCompassVLMScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("opencompass_vlm") or {}).get("enabled", True)
+            else None
+        )
+        medhelm_scraper = (
+            MedHELMScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("medhelm") or {}).get("enabled", True)
+            else None
+        )
+        metr_horizons_scraper = (
+            METRHorizonsScraper(config, http_client=http_client)
+            if bench_enabled and (bench_cfg.get("metr_time_horizons") or {}).get("enabled", True)
+            else None
+        )
         ats_cfg = config.get("ats_jobs_tracker", {}) or {}
         ats_tracker = (
             ATSJobsTracker(config, http_client=http_client)
@@ -2112,6 +2130,9 @@ async def async_main(args):
         kernelbench_data = None
         cybergym_data = None
         generational_anchors_data = None
+        opencompass_vlm_data = None
+        medhelm_data = None
+        metr_horizons_data = None
         ats_data = None
         marketplace_data = None
 
@@ -2300,6 +2321,18 @@ async def async_main(args):
             logger.info("  ↳ 代际接棒退役锚点 (SWE-rebench V2 / AndroidWorld / MCPMark)...")
             tasks["generational_anchors"] = generational_anchors_scraper.fetch(snapshot_date=date_str)
 
+        if opencompass_vlm_scraper:
+            logger.info("  ↳ 中文与多模态前沿基准 (OpenCompass / VLMEvalKit)...")
+            tasks["opencompass_vlm"] = opencompass_vlm_scraper.fetch(snapshot_date=date_str)
+
+        if medhelm_scraper:
+            logger.info("  ↳ 临床医疗基准 (Stanford MedHELM)...")
+            tasks["medhelm"] = medhelm_scraper.fetch(snapshot_date=date_str)
+
+        if metr_horizons_scraper:
+            logger.info("  ↳ 长程自主任务时间视界 (METR Time Horizons)...")
+            tasks["metr_time_horizons"] = metr_horizons_scraper.fetch(snapshot_date=date_str)
+
         if arxiv_scraper:
             if not hf_papers_scraper:
                 logger.info(_progress("论文抓取 (arXiv)..."))
@@ -2482,6 +2515,27 @@ async def async_main(args):
                         logger.info(
                             "  ✓ 代际退役锚点: %d 项 (%s)",
                             len((result or {}).get("anchors") or {}),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "opencompass_vlm":
+                        opencompass_vlm_data = result
+                        logger.info(
+                            "  ✓ OpenCompass / VLMEvalKit: %d 基准 (%s)",
+                            len((result or {}).get("benchmarks") or []),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "medhelm":
+                        medhelm_data = result
+                        logger.info(
+                            "  ✓ Stanford MedHELM: %d 临床基准 (%s)",
+                            len((result or {}).get("benchmarks") or []),
+                            (result or {}).get("status", "unknown"),
+                        )
+                    elif key == "metr_time_horizons":
+                        metr_horizons_data = result
+                        logger.info(
+                            "  ✓ METR Time Horizons: p50=%sh (%s)",
+                            ((result or {}).get("peak_p50_horizon") or {}).get("hours"),
                             (result or {}).get("status", "unknown"),
                         )
                 except Exception as e:
@@ -2757,6 +2811,9 @@ async def async_main(args):
                             kernelbench_data,
                             cybergym_data,
                             generational_anchors_data,
+                            opencompass_vlm_data,
+                            medhelm_data,
+                            metr_horizons_data,
                             ats_data,
                             marketplace_data,
                         )
@@ -2776,6 +2833,9 @@ async def async_main(args):
                             kernelbench_data=kernelbench_data,
                             cybergym_data=cybergym_data,
                             generational_anchors_data=generational_anchors_data,
+                            opencompass_vlm_data=opencompass_vlm_data,
+                            medhelm_data=medhelm_data,
+                            metr_horizons_data=metr_horizons_data,
                             snapshot_date=date_str,
                         )
                         if epoch_data and epoch_data.get("status") == "ok":
@@ -2800,6 +2860,9 @@ async def async_main(args):
                 kernelbench_data,
                 cybergym_data,
                 generational_anchors_data,
+                opencompass_vlm_data,
+                medhelm_data,
+                metr_horizons_data,
             )
         ):
             try:
@@ -2816,6 +2879,9 @@ async def async_main(args):
                     kernelbench_data=kernelbench_data,
                     cybergym_data=cybergym_data,
                     generational_anchors_data=generational_anchors_data,
+                    opencompass_vlm_data=opencompass_vlm_data,
+                    medhelm_data=medhelm_data,
+                    metr_horizons_data=metr_horizons_data,
                     snapshot_date=date_str,
                 )
             except Exception as e:
