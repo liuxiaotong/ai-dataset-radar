@@ -13,6 +13,11 @@ P3 2026 H2 rolling live sources:
   - ``KernelBenchScraper``: kernelbench.com GPU Hardware Roofline utilization (MIT)
   - ``CyberGymScraper``: cybergym.io CyberBinGym + ExploitGym JSON feeds (Apache 2.0)
   - ``GenerationalAnchorsScraper``: live saturated anchors (SWE-rebench V2, AndroidWorld, MCPMark Verified)
+
+P2 Wave 1 high-differentiation sources:
+  - ``OpenCompassVLMScraper``: OpenCompass / VLMEvalKit commercial-safe Chinese & multimodal JSONs
+  - ``MedHELMScraper``: Stanford CRFM MedHELM clinical medical static GCS JSONs (Apache 2.0)
+  - ``METRHorizonsScraper``: METR Time Horizons non-percentage autonomous task duration YAML (CC BY 4.0)
 """
 
 from .arc_prize import ARCPrizeScraper, parse_arc_prize_data
@@ -50,6 +55,25 @@ from .lmarena import (
     parse_lmarena_arena_rows,
     parse_lmarena_tables,
 )
+from .medhelm import (
+    MedHELMScraper,
+    parse_medhelm_config_js,
+    parse_medhelm_payloads,
+    validate_medhelm_date,
+)
+from .metr_horizons import (
+    METRHorizonsScraper,
+    discover_metr_latest_yaml_url,
+    parse_metr_horizons_yaml,
+    validate_metr_date,
+)
+from .opencompass_vlm import (
+    OpenCompassVLMScraper,
+    extract_latest_cdn_file_from_months_response,
+    parse_opencompass_vlm_payloads,
+    validate_opencompass_date,
+    validate_opencompass_score,
+)
 from .osworld_v2 import OSWorldV2Scraper, parse_osworld_v2_payload
 from .tau_bench import TauBenchScraper, parse_tau_submissions, parse_tau_voice_leaderboard_json
 from .terminal_bench import (
@@ -67,7 +91,10 @@ __all__ = [
     "KernelBenchScraper",
     "LiveBenchScraper",
     "LMArenaScraper",
+    "METRHorizonsScraper",
+    "MedHELMScraper",
     "OSWorldV2Scraper",
+    "OpenCompassVLMScraper",
     "TauBenchScraper",
     "TerminalBenchScraper",
     "build_model_release_dates_table",
@@ -77,7 +104,9 @@ __all__ = [
     "diagnose_swe_rebench_html",
     "diagnose_terminal_bench_html_contract",
     "discover_livebench_v2_releases_from_js",
+    "discover_metr_latest_yaml_url",
     "discover_terminal_bench_latest_from_html",
+    "extract_latest_cdn_file_from_months_response",
     "lookup_model_release_date",
     "normalize_model_key",
     "parse_androidworld_csv",
@@ -90,11 +119,19 @@ __all__ = [
     "parse_lmarena_arena_rows",
     "parse_lmarena_tables",
     "parse_mcpmark_verified_html",
+    "parse_medhelm_config_js",
+    "parse_medhelm_payloads",
+    "parse_metr_horizons_yaml",
+    "parse_opencompass_vlm_payloads",
     "parse_osworld_v2_payload",
     "parse_swe_rebench_html",
     "parse_tau_submissions",
     "parse_tau_voice_leaderboard_json",
     "parse_terminal_bench_payload",
     "stamp_source_fetch_success",
+    "validate_medhelm_date",
+    "validate_metr_date",
     "validate_model_release_date",
+    "validate_opencompass_date",
+    "validate_opencompass_score",
 ]

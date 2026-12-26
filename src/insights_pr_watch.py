@@ -569,7 +569,7 @@ def _extract_degraded_sources_from_snapshot(snapshot: Mapping[str, Any]) -> List
         blocks["epoch_ai"] = bench
         if isinstance(bench.get("swebench_summary"), Mapping):
             blocks["swebench"] = bench["swebench_summary"]
-    for key in ("p1_benchmarks", "p3_benchmarks"):
+    for key in ("p1_benchmarks", "p2_benchmarks", "p3_benchmarks"):
         blk = snapshot.get(key)
         if isinstance(blk, Mapping) and isinstance(blk.get("sources"), Mapping):
             for sid, info in blk["sources"].items():

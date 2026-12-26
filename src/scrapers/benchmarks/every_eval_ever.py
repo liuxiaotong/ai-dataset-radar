@@ -71,12 +71,13 @@ _KNOWN_CORRUPTED_MIN_RELEASE_DATES: dict[str, str] = {
 }
 
 # Evaluation IDs explicitly excluded due to anomalous scoring, academic-only original media
-# terms, or unrelated game-only benchmarks.
+# terms, non-commercial upstream data licenses (C-Eval LICENSE-DATA), or unrelated game benchmarks.
 EXCLUDED_EEE_EVALUATION_IDS: frozenset[str] = frozenset(
     {
         "paperswithcode%2Fswe-bench-pro",
         "paperswithcode%2Fvideo-mme",
         "paperswithcode%2Fvideo%20mme%20v2",
+        "paperswithcode%2Fc-eval",
         "vals-ai%2Fcua-bench",
     }
 )
@@ -240,6 +241,29 @@ CURATED_EEE_BENCHMARKS: tuple[dict[str, Any], ...] = (
         "track_en": "Multimodal QA",
         "release_date": "2023-11-28",
         "km_domain": "Abstract_Spatial_MM",
+    },
+    {
+        "evaluation_id": "paperswithcode%2Fmmmu-pro",
+        "id": "eee_mmmu_pro",
+        "name": "MMMU-Pro",
+        "source_label": "MMMU-Pro / EEE",
+        "track_id": "multimodal_pro",
+        "track_zh": "多学科高难视觉推理",
+        "track_en": "Hard Multi-Discipline Vision QA",
+        "release_date": "2024-09-04",
+        "km_domain": "Abstract_Spatial_MM",
+    },
+    {
+        "evaluation_id": "llm-stats%2Focrbench-v2-zh",
+        "id": "eee_ocrbench_v2_zh",
+        "name": "OCRBench v2 (ZH)",
+        "source_label": "OCRBench v2 / EEE",
+        "track_id": "chinese_multimodal_ocr",
+        "track_zh": "中文多模态文档 OCR",
+        "track_en": "Chinese Multimodal OCR",
+        "release_date": "2024-12-31",
+        "km_domain": "Abstract_Spatial_MM",
+        "language": "zh",
     },
     {
         "evaluation_id": "paperswithcode%2Fmathvista",

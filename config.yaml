@@ -1779,6 +1779,26 @@ benchmark_saturation:
     swe_rebench_url: "https://swe-rebench.com/"
     androidworld_url: "https://docs.google.com/spreadsheets/d/1cchzP9dlTZ3WXQTfYNhh3avxoLipqHN75v1Tb86uhHo/export?format=csv&gid=0"
     mcpmark_url: "https://mcpmark.ai/leaderboard/verified"
+  # P2 Wave 1 高差异化新源（中文多模态 / 临床医疗 / 非百分比任务时长，逐源标注原许可、排除 NC 源）
+  opencompass_vlm:
+    enabled: true
+    months_api_url: "https://rank.opencompass.org.cn/gw/opencompass-be/api/v1/rank/listRankTableAvailableMonths"
+    cdn_base_url: "https://cdn.opencompass.org.cn/"
+    mmlb_fallback_url: "https://cdn.opencompass.org.cn/assets/mm-rank/mmlb-data.REALTIME.20260903.json"
+    mathlb_fallback_url: "https://cdn.opencompass.org.cn/assets/mmreason-rank/mathlb-data.REALTIME.20251125.json"
+    openvlm_url: "http://opencompass.openxlab.space/assets/OpenVLM.json"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  medhelm:
+    enabled: true
+    config_js_url: "https://crfm.stanford.edu/helm/medhelm/latest/config.js"
+    benchmark_output_base_url: "https://storage.googleapis.com/crfm-helm-public/medhelm/benchmark_output/"
+    fallback_release: "v4.0.0"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
+  metr_time_horizons:
+    enabled: true
+    page_url: "https://metr.org/time-horizons/"
+    fallback_yaml_url: "https://metr.org/assets/benchmark_results_1_1.yaml"
+    user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/)"
 
 ats_jobs_tracker:
   enabled: true
