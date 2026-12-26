@@ -1,11 +1,11 @@
 name: Refresh Half-Life Observatory
 
 # Independent, lightweight, deterministic Half-Life Observatory data refresh.
-# Runs every Tuesday & Friday at 09:00 Asia/Shanghai (01:00 UTC) with ZERO
-# Playwright and ZERO LLM calls (target <= 3 minutes end-to-end).
+# Runs daily at 09:00 Asia/Shanghai (01:00 UTC) — 1 hour before Saturday weekly-insights —
+# with ZERO Playwright and ZERO LLM calls (target <= 3 minutes end-to-end).
 on:
   schedule:
-    - cron: "0 1 * * 2,5"
+    - cron: "0 1 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
