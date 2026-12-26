@@ -29,6 +29,7 @@ import re
 import statistics
 from typing import Any, Mapping, Optional
 
+from halflife_forecast import build_prediction_radar, build_recent_changes
 from halflife_sanitizer import assert_payload_external_clean, assert_payload_sanitized
 from scrapers.epoch_benchmarks import (
     COHORT_SPECS,
@@ -3449,6 +3450,7 @@ def build_halflife_snapshot(
     medhelm_data: Optional[Mapping[str, Any]] = None,
     metr_horizons_data: Optional[Mapping[str, Any]] = None,
     snapshot_date: Optional[str] = None,
+    previous_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Assemble and sanitize the unified cross-repo ``halflife_snapshot.json`` payload."""
     as_of = snapshot_date or datetime.now(timezone.utc).date().isoformat()
@@ -3715,6 +3717,37 @@ def build_halflife_snapshot(
     )
     dynamic_scope_note = _build_dynamic_scope_note(epoch, multi_source_km, source_health)
 
+    prediction_radar = build_prediction_radar(
+        saturation_quadrants=saturation_quadrants,
+        reference_date=latest_eval_date or as_of,
+        epoch_data=epoch,
+        swebench_data=swebench,
+        eee_data=eee_data,
+        arc_prize_data=arc_prize_data,
+        tau_bench_data=tau_bench_data,
+        terminal_bench_data=terminal_bench_data,
+        kernelbench_data=kernelbench_data,
+        cybergym_data=cybergym_data,
+        opencompass_vlm_data=opencompass_vlm_data,
+        medhelm_data=medhelm_data,
+    )
+    recent_changes = build_recent_changes(
+        saturation_quadrants=saturation_quadrants,
+        snapshot_date=as_of,
+        latest_eval_date=latest_eval_date or as_of,
+        previous_snapshot=previous_snapshot,
+        epoch_data=epoch,
+        swebench_data=swebench,
+        eee_data=eee_data,
+        arc_prize_data=arc_prize_data,
+        tau_bench_data=tau_bench_data,
+        terminal_bench_data=terminal_bench_data,
+        kernelbench_data=kernelbench_data,
+        cybergym_data=cybergym_data,
+        opencompass_vlm_data=opencompass_vlm_data,
+        medhelm_data=medhelm_data,
+    )
+
     snapshot = {
         "schema_version": SCHEMA_VERSION,
         "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
@@ -3730,6 +3763,8 @@ def build_halflife_snapshot(
         "p3_benchmarks": p3_benchmarks,
         "time_horizon_panel": time_horizon_panel,
         "slope_sota_quadrant": slope_sota_quadrant,
+        "prediction_radar": prediction_radar,
+        "recent_changes": recent_changes,
         "generational_swimlanes": generational_swimlanes,
         "environment_rotation": environment_rotation,
         "generational_compression": generational_compression,

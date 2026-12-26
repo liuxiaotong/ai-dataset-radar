@@ -291,6 +291,39 @@ def validate_gate1_schema_and_sanitization(snapshot: Mapping[str, Any]) -> list[
         if isinstance(sb, Mapping) and sb.get("metr_time_horizons"):
             errors.append("non_pct_time_horizon_leaked_into_multi_source_km")
 
+    # Optional additive blocks: validate structural invariants when present
+    pr = snapshot.get("prediction_radar")
+    if pr is not None:
+        if not isinstance(pr, Mapping):
+            errors.append("invalid_prediction_radar_block")
+        else:
+            if pr.get("threshold_pct") != 70.0:
+                errors.append(f"prediction_radar_threshold_mismatch:{pr.get('threshold_pct')!r}")
+            for list_key in ("forecasts", "near_threshold_watchlist"):
+                for fc in pr.get(list_key) or []:
+                    if not isinstance(fc, Mapping):
+                        continue
+                    if str(fc.get("source_id") or "") == "metr_time_horizons":
+                        errors.append(f"non_pct_time_horizon_leaked_into_prediction_radar:{list_key}")
+                    fstatus = str(fc.get("fit_status") or "")
+                    if fstatus == "fitted":
+                        if _parse_iso_date(fc.get("predicted_saturation_date")) is None:
+                            errors.append(f"prediction_radar_fitted_missing_date:{fc.get('id')}")
+                        if fc.get("months_to_70") is None or float(fc["months_to_70"]) < 0.0:
+                            errors.append(f"prediction_radar_fitted_invalid_months:{fc.get('id')}")
+                    else:
+                        if fc.get("predicted_saturation_date") is not None or fc.get("months_to_70") is not None:
+                            errors.append(f"prediction_radar_unfitted_fabricated_value:{fc.get('id')}")
+
+    rc = snapshot.get("recent_changes")
+    if rc is not None:
+        if not isinstance(rc, Mapping):
+            errors.append("invalid_recent_changes_block")
+        else:
+            for list_key in ("sota_jumps", "newly_saturated", "added_benchmarks"):
+                if list_key in rc and not isinstance(rc.get(list_key), list):
+                    errors.append(f"invalid_recent_changes_list:{list_key}")
+
     # Website banned English copy literalism check
     serialized_low = json.dumps(snapshot, ensure_ascii=False).lower()
     if "public overseas expert annotation" in serialized_low:
@@ -471,10 +504,10 @@ def _strip_volatile_fields(obj: Any, *, _is_root: bool = False) -> Any:
         for k, v in obj.items():
             if k in _VOLATILE_DIFF_KEYS:
                 continue
-            # source_health is a pure telemetry summary whose underlying fields already live in
-            # each source block; omitting it here avoids false positives when upgrading older
-            # baseline snapshots that predate source_health.
-            if _is_root and k == "source_health":
+            # source_health and recent_changes are derived telemetry/diff blocks whose
+            # underlying benchmark/source fields already live in the main snapshot sections;
+            # omitting them here prevents false positives across unchanged days.
+            if _is_root and k in {"source_health", "recent_changes"}:
                 continue
             cleaned[k] = _strip_volatile_fields(v, _is_root=False)
         return cleaned
@@ -631,6 +664,7 @@ async def collect_observatory_sources(
     snapshot_date: str,
     data_dir: Optional[Path] = None,
     http_client: Optional[AsyncHTTPClient] = None,
+    previous_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Collect all 14 public Half-Life Observatory feeds and assemble ``halflife_snapshot``."""
     cfg = dict(config or {})
@@ -871,6 +905,7 @@ async def collect_observatory_sources(
                 medhelm_data=results.get("medhelm"),
                 metr_horizons_data=results.get("metr_time_horizons"),
                 snapshot_date=snapshot_date,
+                previous_snapshot=previous_snapshot,
             )
 
             epoch_res = results.get("epoch_ai")
@@ -1232,6 +1267,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config,
             snapshot_date=snap_date,
             data_dir=data_dir,
+            previous_snapshot=baseline_snapshot,
         )
     )
     snapshot = collected["snapshot"]

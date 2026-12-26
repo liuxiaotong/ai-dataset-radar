@@ -2818,6 +2818,21 @@ async def async_main(args):
                             marketplace_data,
                         )
                     ):
+                        prev_hl_snap = readonly_halflife_snapshot
+                        if prev_hl_snap is None:
+                            prior_reports_base = output_dir / "reports"
+                            if prior_reports_base.is_dir():
+                                for d_entry in sorted(prior_reports_base.iterdir(), reverse=True):
+                                    if d_entry.is_dir() and d_entry.name < date_str:
+                                        cand_hl = d_entry / "halflife_snapshot.json"
+                                        if cand_hl.is_file():
+                                            try:
+                                                loaded_prev = json.loads(cand_hl.read_text(encoding="utf-8"))
+                                                if isinstance(loaded_prev, dict):
+                                                    prev_hl_snap = loaded_prev
+                                                    break
+                                            except (OSError, json.JSONDecodeError):
+                                                pass
                         halflife_snapshot = build_halflife_snapshot(
                             epoch_data=epoch_data,
                             swebench_data=swebench_data,
@@ -2837,6 +2852,7 @@ async def async_main(args):
                             medhelm_data=medhelm_data,
                             metr_horizons_data=metr_horizons_data,
                             snapshot_date=date_str,
+                            previous_snapshot=prev_hl_snap,
                         )
                         if epoch_data and epoch_data.get("status") == "ok":
                             db.save_benchmark_saturation_snapshot(

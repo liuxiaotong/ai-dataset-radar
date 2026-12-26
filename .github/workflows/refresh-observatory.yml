@@ -113,7 +113,8 @@ jobs:
           python3 src/weekly_state.py restore \
             --source "${RUNNER_TEMP}/observatory-state-in" \
             --data-dir "${RADAR_DIR}/data" \
-            --remove-existing-watermarks
+            --remove-existing-watermarks \
+            --include-http-cache
           rc=$?
           set -e
           if [[ "$rc" -ne 0 ]]; then
@@ -143,7 +144,7 @@ jobs:
           fi
           "$RUNNER_TEMP/observatory-venv/bin/python" src/refresh_observatory.py "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/observatory-run.log"
 
-      - name: Stage observatory state (radar.db + *_last_ok.json)
+      - name: Stage observatory state (radar.db + *_last_ok.json + cache/http_conditional)
         if: always()
         shell: bash
         run: |
@@ -152,7 +153,8 @@ jobs:
           python3 src/weekly_state.py stage \
             --data-dir "${RADAR_DIR}/data" \
             --dest "${RUNNER_TEMP}/observatory-state-out" \
-            --no-reports
+            --no-reports \
+            --include-http-cache
 
       - name: Upload observatory state
         if: always()
