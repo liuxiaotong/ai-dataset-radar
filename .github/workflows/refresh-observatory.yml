@@ -54,14 +54,20 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: ".github/workflows/refresh-observatory.yml"
 
       - name: Install lightweight observatory dependencies (no Playwright, no LLM SDKs)
+        env:
+          UV_LINK_MODE: hardlink
         run: |
-          python -m venv "$RUNNER_TEMP/observatory-venv"
-          "$RUNNER_TEMP/observatory-venv/bin/pip" install --upgrade pip
-          "$RUNNER_TEMP/observatory-venv/bin/pip" install "aiohttp>=3.9.0" "pyyaml>=6.0" "pyarrow>=15.0.0" "python-dateutil>=2.8.0" "requests>=2.28.0" "beautifulsoup4>=4.11.0" "feedparser>=6.0.0"
+          uv venv "$RUNNER_TEMP/observatory-venv" --python 3.12
+          uv pip install --python "$RUNNER_TEMP/observatory-venv/bin/python" --link-mode=hardlink \
+            "aiohttp>=3.9.0" "pyyaml>=6.0" "pyarrow>=15.0.0" "python-dateutil>=2.8.0" "requests>=2.28.0" "beautifulsoup4>=4.11.0" "feedparser>=6.0.0"
 
       - name: Find previous observatory state
         id: find_state
