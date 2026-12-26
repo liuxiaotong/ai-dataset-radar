@@ -604,7 +604,8 @@ async def collect_observatory_sources(
     ats_cfg = cfg.get("ats_jobs_tracker") or {}
     mkt_cfg = cfg.get("expert_marketplace_tracker") or {}
 
-    client = http_client or AsyncHTTPClient()
+    http_cache_dir = effective_data_dir / "cache" / "http_conditional"
+    client = http_client or AsyncHTTPClient(cache_dir=http_cache_dir)
     owns_client = http_client is None
     started = time.monotonic()
 

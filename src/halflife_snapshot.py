@@ -42,17 +42,19 @@ SCOPE_NOTE = {
         "基于公开、可复现的评测数据源持续追踪（Epoch AI、Every Eval Ever、SWE-bench、SWE-rebench V2、ARC Prize、LiveBench 2.0、"
         "Sierra τ-bench / τ-Voice v2、LMArena Agent、Terminal-Bench、OSWorld-V2、KernelBench 与 CyberGym / CyberBinGym），"
         "并结合匿名聚合的行业公开招聘与专家任务市场统计；各基准原始题库与评测规则遵循其原主办方许可条款。"
-        "全口径采用统一 70% 饱和线，50%→70% 耗时经标准误过滤（stderr ≤ 5% 且跨线幅度 ≥ 1.5σ）并合并 2023–2024 队列"
-        "（仅统计截至观测日已跨线基准，近期队列存在右删失效应）。"
+        "全口径采用统一 70% 饱和线：主口径为「发布 → 跨过 70%」Kaplan-Meier 右删失生存中位寿命（Greenwood 95% CI，排除发布前已过 70% 的追溯评测并单独计数披露），"
+        "辅口径为「50%→70%」起飞爬坡速度（KM 校正并纳入 0 天突破）；上游报告标准误者按 stderr ≤ 5% 且跨线幅度 ≥ 1.5σ 校验，未报告标准误者默认保留并在方法论审计中如实列明。"
         "公开基准饱和速度反映公开评测集的区分度衰减，不等同于真实专有任务的复杂度，且单次 pass¹ 过 70% 不等同于连续 pass⁴ 生产可用。"
     ),
     "en": (
         "Continuously compiled from public, reproducible evaluation feeds (Epoch AI, Every Eval Ever, SWE-bench, SWE-rebench V2, ARC Prize, "
         "LiveBench 2.0, Sierra τ-bench / τ-Voice v2, LMArena Agent, Terminal-Bench, OSWorld-V2, KernelBench, and CyberGym / "
         "CyberBinGym) alongside anonymized public hiring and specialist market statistics; underlying benchmark datasets remain "
-        "governed by their respective upstream licenses. Panels reference a unified 70% saturation threshold, filtering 50%→70% "
-        "crossings at stderr ≤ 5% and ≥ 1.5σ step size with 2023–2024 merged (covering only benchmarks reaching 70% by the "
-        "observation date; recent cohorts are subject to right-censoring). Public benchmark compression reflects test-set "
+        "governed by their respective upstream licenses. Panels use a unified 70% saturation threshold: the primary metric reports "
+        "Kaplan-Meier right-censored effective shelf-life (release → 70%, Greenwood 95% CI, excluding retrospective benchmarks "
+        "saturated before release with explicit disclosure), paired with a secondary 50%→70% takeoff pace (KM-adjusted, including "
+        "0-day breakthroughs). Upstream-reported standard errors are filtered at stderr ≤ 5% and ≥ 1.5σ step size; benchmarks without "
+        "upstream stderr are retained and disclosed in the methodology audit. Public benchmark compression reflects test-set "
         "headroom rather than real-world task difficulty, and single-trial pass¹ ≥ 70% does not imply pass⁴ operational reliability."
     ),
 }
@@ -124,8 +126,6 @@ _EPOCH_RADAR_SPECS: tuple[dict[str, str], ...] = (
         "track_zh": "开放式机器学习实验",
         "track_en": "Open-Ended ML Research",
         "demand_key": "eval_bench",
-        "note_zh": "效率加权分 43.1%（全预算上限 65.3%）",
-        "note_en": "Efficiency-weighted 43.1% (65.3% full-budget max)",
     },
 )
 
@@ -1198,6 +1198,30 @@ def _build_generational_swimlanes(
             return "warning"
         return "near_saturated"
 
+    def _apply_baton_pass_guard(
+        legacy_items: list[dict[str, Any]],
+        candidate_next: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Enforce dynamic 70% baton-pass invariant: >=70% moves to legacy; right side is strictly <70%."""
+        guarded_legacy = list(legacy_items)
+        guarded_next: list[dict[str, Any]] = []
+        for item in candidate_next:
+            sota_val = item.get("sota_pct")
+            if sota_val is not None and float(sota_val) >= SATURATION_THRESHOLD_PCT:
+                promoted = dict(item)
+                promoted["status"] = "static_ceiling"
+                promoted["band"] = "near_saturated"
+                promoted.setdefault("tag_zh", "已跨过 70%")
+                promoted.setdefault("tag_en", "Crossed ≥70%")
+                if not promoted.get("tag_zh") or "临饱和预警" in str(promoted["tag_zh"]):
+                    promoted["tag_zh"] = "单模型 ≥70% 饱和"
+                if not promoted.get("tag_en") or "Near-Saturation" in str(promoted["tag_en"]):
+                    promoted["tag_en"] = "Single ≥70% Saturated"
+                guarded_legacy.append(promoted)
+            else:
+                guarded_next.append(item)
+        return guarded_legacy, guarded_next
+
     lanes: list[dict[str, Any]] = []
 
     # ── Lane 1: Coding / Terminal ──
@@ -1228,7 +1252,7 @@ def _build_generational_swimlanes(
                 "tag_en": "All Langs ≥70%",
             }
         )
-    coding_next: list[dict[str, Any]] = []
+    coding_next_candidates: list[dict[str, Any]] = []
     if isinstance(terminal_bench_data, Mapping) and terminal_bench_data.get("peak_sota") is not None:
         tb_single = float(terminal_bench_data.get("single_model_peak_sota") or terminal_bench_data["peak_sota"])
         tb_single_ci = terminal_bench_data.get("single_model_ci95_half_width")
@@ -1238,17 +1262,29 @@ def _build_generational_swimlanes(
         tb_dt = str(terminal_bench_data.get("latest_eval_date") or "")
         s_ci_s = f" ± {float(tb_single_ci):.1f}%" if tb_single_ci is not None else ""
         r_ci_s = f" ± {float(tb_router_ci):.1f}%" if tb_router_ci is not None else ""
-        tb_tag_zh = (
-            f"单模型{s_ci_s} · 路由 {float(tb_router):.1f}%{r_ci_s}"
-            if tb_router is not None
-            else f"单模型{s_ci_s} · 临饱和预警"
-        )
-        tb_tag_en = (
-            f"Single{s_ci_s} · Router {float(tb_router):.1f}%{r_ci_s}"
-            if tb_router is not None
-            else f"Single{s_ci_s} · Near-Saturation"
-        )
-        coding_next.append(
+        if tb_single >= SATURATION_THRESHOLD_PCT:
+            tb_tag_zh = (
+                f"单模型 ≥70%（路由 {float(tb_router):.1f}%）"
+                if tb_router is not None
+                else "单模型 ≥70% 饱和"
+            )
+            tb_tag_en = (
+                f"Single ≥70% (Router {float(tb_router):.1f}%)"
+                if tb_router is not None
+                else "Single ≥70% Saturated"
+            )
+        else:
+            tb_tag_zh = (
+                f"单模型{s_ci_s} · 路由 {float(tb_router):.1f}%{r_ci_s}"
+                if tb_router is not None
+                else f"单模型{s_ci_s} · 临饱和预警"
+            )
+            tb_tag_en = (
+                f"Single{s_ci_s} · Router {float(tb_router):.1f}%{r_ci_s}"
+                if tb_router is not None
+                else f"Single{s_ci_s} · Near-Saturation"
+            )
+        coding_next_candidates.append(
             {
                 "name": tb_name,
                 "sota_pct": round(tb_single, 1),
@@ -1259,7 +1295,8 @@ def _build_generational_swimlanes(
                 "tag_en": tb_tag_en,
             }
         )
-    if coding_legacy and coding_next:
+    coding_legacy, coding_next = _apply_baton_pass_guard(coding_legacy, coding_next_candidates)
+    if coding_legacy:
         lanes.append(
             {
                 "id": "coding_terminal",
@@ -1270,6 +1307,9 @@ def _build_generational_swimlanes(
                 "sub_en": "SWE & Terminal Agents",
                 "legacy": coding_legacy,
                 "next_gen": coding_next,
+                "has_active_successor": bool(coding_next),
+                "empty_next_zh": "" if coding_next else "暂无未饱和接棒",
+                "empty_next_en": "" if coding_next else "No unsaturated successor yet",
             }
         )
 
@@ -1316,7 +1356,8 @@ def _build_generational_swimlanes(
                 "tag_en": f"108 tasks · partial {float(osw2_p):.1f}%" if osw2_p is not None else "Full Climb",
             }
         )
-    if os_legacy and os_next:
+    os_legacy, os_next = _apply_baton_pass_guard(os_legacy, os_next)
+    if os_legacy:
         lanes.append(
             {
                 "id": "os_cua",
@@ -1327,6 +1368,9 @@ def _build_generational_swimlanes(
                 "sub_en": "Desktop & Mobile Computer Use",
                 "legacy": os_legacy,
                 "next_gen": os_next,
+                "has_active_successor": bool(os_next),
+                "empty_next_zh": "" if os_next else "暂无未饱和接棒",
+                "empty_next_en": "" if os_next else "No unsaturated successor yet",
             }
         )
 
@@ -1406,7 +1450,8 @@ def _build_generational_swimlanes(
                 "tag_en": f"6-lang · EN {float(v2_en):.1f}%" if v2_en is not None else "Voice Banking",
             }
         )
-    if ent_legacy and ent_next:
+    ent_legacy, ent_next = _apply_baton_pass_guard(ent_legacy, ent_next)
+    if ent_legacy:
         lanes.append(
             {
                 "id": "enterprise_voice_tool",
@@ -1417,6 +1462,9 @@ def _build_generational_swimlanes(
                 "sub_en": "Enterprise Policy, Voice & MCP Tools",
                 "legacy": ent_legacy,
                 "next_gen": ent_next,
+                "has_active_successor": bool(ent_next),
+                "empty_next_zh": "" if ent_next else "暂无未饱和接棒",
+                "empty_next_en": "" if ent_next else "No unsaturated successor yet",
             }
         )
 
@@ -1494,7 +1542,8 @@ def _build_generational_swimlanes(
                 "tag_en": "Binary Security",
             }
         )
-    if math_legacy and math_next:
+    math_legacy, math_next = _apply_baton_pass_guard(math_legacy, math_next)
+    if math_legacy:
         lanes.append(
             {
                 "id": "math_systems_security",
@@ -1505,6 +1554,9 @@ def _build_generational_swimlanes(
                 "sub_en": "Frontier Math, GPU Systems & Security",
                 "legacy": math_legacy,
                 "next_gen": math_next,
+                "has_active_successor": bool(math_next),
+                "empty_next_zh": "" if math_next else "暂无未饱和接棒",
+                "empty_next_en": "" if math_next else "No unsaturated successor yet",
             }
         )
 
@@ -2014,6 +2066,17 @@ def _build_saturation_quadrants(
         ep = edi_by_file.get(spec["file"])
         if not ep:
             continue
+        note_zh = str(spec.get("note_zh") or "")
+        note_en = str(spec.get("note_en") or "")
+        if spec["file"] == "weirdml_v3_external.csv" and ep.get("peak_sota") is not None:
+            eff_sota = float(ep["peak_sota"])
+            comp_peak = ep.get("companion_peak_sota")
+            if comp_peak is not None:
+                note_zh = f"效率加权分 {eff_sota:.1f}%（全预算上限 {float(comp_peak):.1f}%）"
+                note_en = f"Efficiency-weighted {eff_sota:.1f}% ({float(comp_peak):.1f}% full-budget max)"
+            else:
+                note_zh = f"效率加权分 {eff_sota:.1f}%"
+                note_en = f"Efficiency-weighted {eff_sota:.1f}%"
         _add_pct_item(
             item_id=spec["id"],
             name=spec["name"],
@@ -2031,8 +2094,8 @@ def _build_saturation_quadrants(
             stderr_pct=ep.get("peak_stderr"),
             cost_summary=ep.get("cost_summary"),
             demand_key=spec["demand_key"],
-            note_zh=str(spec.get("note_zh") or ""),
-            note_en=str(spec.get("note_en") or ""),
+            note_zh=note_zh,
+            note_en=note_en,
         )
 
     # Demote CL-bench / CL-bench Life (stalled on Spring/Summer models, missing 2026 H2 flagships)
@@ -2444,6 +2507,7 @@ def build_halflife_snapshot(
         "cohort_definition": str(epoch.get("cohort_definition") or "strict_release_year"),
         "noise_filter_rule": dict(epoch.get("noise_filter_rule") or {}),
         "noise_filtered_crossings": list(epoch.get("noise_filtered_crossings") or []),
+        "methodology_audit": dict(epoch.get("methodology_audit") or {}),
         "frontier_eci_latest": epoch.get("frontier_eci_latest"),
         "pre_2019_excluded": list(epoch.get("pre_2019_excluded") or []),
         "cohorts": enriched_cohorts,
@@ -2545,6 +2609,7 @@ def build_halflife_snapshot(
         "snapshot_date": as_of,
         "scope_note": dict(SCOPE_NOTE),
         "source_health": source_health,
+        "methodology_audit": dict(epoch.get("methodology_audit") or {}),
         "benchmark_saturation": benchmark_block,
         "p1_benchmarks": p1_benchmarks,
         "p3_benchmarks": p3_benchmarks,
@@ -2735,8 +2800,13 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
             lines.append("- **核心赛道代际接棒谱系（旧代 ≥70% 退役 → 新代活源）**：")
             for ln in swim_lanes:
                 leg_s = " / ".join(f"{x['name']} {x['sota_display']}" for x in (ln.get("legacy") or []))
-                nxt_s = " / ".join(
-                    f"{x.get('name_zh') or x['name']} {x['sota_display']}" for x in (ln.get("next_gen") or [])
+                nxt_list = ln.get("next_gen") or []
+                nxt_s = (
+                    " / ".join(
+                        f"{x.get('name_zh') or x['name']} {x['sota_display']}" for x in nxt_list
+                    )
+                    if nxt_list
+                    else (ln.get("empty_next_zh") or "暂无未饱和接棒")
                 )
                 lines.append(f"  - **{ln.get('track_zh')}**：{leg_s} → {nxt_s}")
         arena_tracks = (quads.get("arena_corroboration") or {}).get("tracks") or []

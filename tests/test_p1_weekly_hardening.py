@@ -346,7 +346,9 @@ async def test_fragile_scrapers_log_precise_contract_mismatch_and_keep_cached_ti
     mock_http_ga.get = AsyncMock(side_effect=_fake_get)
     ga_scraper = GenerationalAnchorsScraper(http_client=mock_http_ga, cache_path=ga_cache)
     res_ga = await ga_scraper.fetch(snapshot_date="2026-12-24")
-    assert res_ga["status"] == "ok"
+    assert res_ga["status"] == "degraded_fallback"
+    assert res_ga["is_stale_fallback"] is True
+    assert res_ga["stale_sub_anchors"] == ["mcpmark_verified", "swe_rebench_v2"]
     assert res_ga["anchors"]["androidworld"]["last_success_date"] == "2026-12-24"
     assert res_ga["anchors"]["swe_rebench_v2"]["last_success_date"] == "2026-12-10"
     assert res_ga["anchors"]["swe_rebench_v2"]["is_stale_fallback"] is True

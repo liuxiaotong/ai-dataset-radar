@@ -245,7 +245,8 @@ class RadarDatabase:
                 boards_succeeded INTEGER NOT NULL DEFAULT 0,
                 data_eval_roles_total INTEGER NOT NULL DEFAULT 0,
                 new_count INTEGER NOT NULL DEFAULT 0,
-                closed_count INTEGER NOT NULL DEFAULT 0
+                closed_count INTEGER NOT NULL DEFAULT 0,
+                active_jobs_json TEXT
             )
         """)
 
@@ -258,6 +259,7 @@ class RadarDatabase:
                 valid_through TEXT,
                 rate_min_usd REAL,
                 rate_max_usd REAL,
+                detail_fetched_at TEXT,
                 first_seen TEXT NOT NULL,
                 last_seen TEXT NOT NULL,
                 disappeared_at TEXT,
@@ -271,9 +273,21 @@ class RadarDatabase:
                 active_count INTEGER NOT NULL DEFAULT 0,
                 new_count INTEGER NOT NULL DEFAULT 0,
                 closed_count INTEGER NOT NULL DEFAULT 0,
-                summary_json TEXT
+                summary_json TEXT,
+                active_projects_json TEXT
             )
         """)
+
+        # Idempotent schema migrations for pre-existing radar.db files
+        for table_name, col_name, col_def in (
+            ("ats_snapshot_runs", "active_jobs_json", "TEXT"),
+            ("marketplace_project_snapshots", "detail_fetched_at", "TEXT"),
+            ("marketplace_snapshot_runs", "active_projects_json", "TEXT"),
+        ):
+            cursor.execute(f"PRAGMA table_info({table_name})")
+            existing_cols = {row["name"] for row in cursor.fetchall()}
+            if col_name not in existing_cols:
+                cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
 
         # Benchmark saturation snapshots (P0 — Epoch AI + SWE-bench)
         cursor.execute("""
@@ -1212,7 +1226,7 @@ class RadarDatabase:
         matched_jobs: Sequence[Mapping[str, Any]],
         succeeded_board_keys: Sequence[str],
     ) -> dict[str, Any]:
-        """Persist ATS role snapshot and compute weekly new/closed churn for succeeded boards only."""
+        """Persist ATS role snapshot and compute rolling 7-day new/closed churn for succeeded boards."""
         conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute(
@@ -1222,7 +1236,7 @@ class RadarDatabase:
         has_prior_run = (cursor.fetchone()["c"] or 0) > 0
 
         succeeded_set = {str(k) for k in succeeded_board_keys if k}
-        prev_active: dict[tuple[str, str], dict[str, Any]] = {}
+        prev_active_state: dict[tuple[str, str], dict[str, Any]] = {}
         if succeeded_set:
             placeholders = ",".join(["?"] * len(succeeded_set))
             cursor.execute(
@@ -1234,14 +1248,62 @@ class RadarDatabase:
                 list(succeeded_set),
             )
             for row in cursor.fetchall():
-                prev_active[(row["board_key"], row["job_id"])] = dict(row)
+                prev_active_state[(row["board_key"], row["job_id"])] = dict(row)
+
+        # Rolling 7-day baseline: most recent run with snapshot_date <= now - 7d;
+        # during initial <7d warm-up fall back to the earliest prior run.
+        baseline_active: dict[tuple[str, str], dict[str, Any]] = {}
+        baseline_date: Optional[str] = None
+        if has_prior_run:
+            cutoff_7d = (_date.fromisoformat(snapshot_date[:10]) - timedelta(days=7)).isoformat()
+            cursor.execute(
+                """
+                SELECT snapshot_date, active_jobs_json
+                FROM ats_snapshot_runs
+                WHERE snapshot_date <= ? AND active_jobs_json IS NOT NULL
+                ORDER BY snapshot_date DESC
+                LIMIT 1
+                """,
+                (cutoff_7d,),
+            )
+            base_row = cursor.fetchone()
+            if base_row is None:
+                cursor.execute(
+                    """
+                    SELECT snapshot_date, active_jobs_json
+                    FROM ats_snapshot_runs
+                    WHERE snapshot_date < ? AND active_jobs_json IS NOT NULL
+                    ORDER BY snapshot_date ASC
+                    LIMIT 1
+                    """,
+                    (snapshot_date,),
+                )
+                base_row = cursor.fetchone()
+            if base_row is not None and base_row["active_jobs_json"]:
+                baseline_date = str(base_row["snapshot_date"])
+                try:
+                    loaded_base = json.loads(base_row["active_jobs_json"])
+                    if isinstance(loaded_base, list):
+                        for item in loaded_base:
+                            if not isinstance(item, Mapping):
+                                continue
+                            bk = str(item.get("board_key") or "")
+                            jid = str(item.get("job_id") or "")
+                            if bk and jid and (not succeeded_set or bk in succeeded_set):
+                                baseline_active[(bk, jid)] = {
+                                    "board_key": bk,
+                                    "job_id": jid,
+                                    "org_group": str(item.get("org_group") or "data_organizations"),
+                                    "domain_id": str(item.get("domain_id") or "human_data_ops"),
+                                }
+                except json.JSONDecodeError:
+                    baseline_active = dict(prev_active_state)
+            else:
+                baseline_active = dict(prev_active_state)
 
         curr_keys: set[tuple[str, str]] = set()
-        new_count = 0
-        closed_count = 0
-        group_net: Counter[str] = Counter()
-        domain_new: Counter[str] = Counter()
-        domain_closed: Counter[str] = Counter()
+        curr_records: list[dict[str, str]] = []
+        curr_map: dict[tuple[str, str], dict[str, str]] = {}
 
         with self._transaction() as tx:
             c = tx.cursor()
@@ -1254,12 +1316,16 @@ class RadarDatabase:
                 domain_id = str(row.get("domain_id") or "human_data_ops")
                 pub = str(row.get("published_at") or "")
                 key = (bk, jid)
-                curr_keys.add(key)
-
-                if has_prior_run and key not in prev_active:
-                    new_count += 1
-                    group_net[org_group] += 1
-                    domain_new[domain_id] += 1
+                if key not in curr_keys:
+                    curr_keys.add(key)
+                    rec = {
+                        "board_key": bk,
+                        "job_id": jid,
+                        "org_group": org_group,
+                        "domain_id": domain_id,
+                    }
+                    curr_records.append(rec)
+                    curr_map[key] = rec
 
                 c.execute(
                     """
@@ -1276,13 +1342,10 @@ class RadarDatabase:
                     (bk, jid, org_group, domain_id, pub, snapshot_date, snapshot_date),
                 )
 
-            # Only mark roles closed on boards that succeeded in this run
+            # Update current active/closed state on succeeded boards
             if has_prior_run:
-                for key, prev_row in prev_active.items():
+                for key in prev_active_state:
                     if key not in curr_keys:
-                        closed_count += 1
-                        group_net[prev_row["org_group"]] -= 1
-                        domain_closed[prev_row["domain_id"]] += 1
                         c.execute(
                             """
                             UPDATE ats_job_snapshots
@@ -1292,22 +1355,48 @@ class RadarDatabase:
                             (snapshot_date, key[0], key[1]),
                         )
 
+            new_count = 0
+            closed_count = 0
+            group_net: Counter[str] = Counter()
+            domain_new: Counter[str] = Counter()
+            domain_closed: Counter[str] = Counter()
+            if has_prior_run:
+                for key, rec in curr_map.items():
+                    if key not in baseline_active:
+                        new_count += 1
+                        group_net[rec["org_group"]] += 1
+                        domain_new[rec["domain_id"]] += 1
+                for key, base_row_item in baseline_active.items():
+                    if key not in curr_keys:
+                        closed_count += 1
+                        group_net[base_row_item["org_group"]] -= 1
+                        domain_closed[base_row_item["domain_id"]] += 1
+
             c.execute(
                 """
                 INSERT INTO ats_snapshot_runs
-                    (snapshot_date, boards_succeeded, data_eval_roles_total, new_count, closed_count)
-                VALUES (?, ?, ?, ?, ?)
+                    (snapshot_date, boards_succeeded, data_eval_roles_total, new_count, closed_count, active_jobs_json)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(snapshot_date) DO UPDATE SET
                     boards_succeeded = excluded.boards_succeeded,
                     data_eval_roles_total = excluded.data_eval_roles_total,
                     new_count = excluded.new_count,
-                    closed_count = excluded.closed_count
+                    closed_count = excluded.closed_count,
+                    active_jobs_json = excluded.active_jobs_json
                 """,
-                (snapshot_date, len(succeeded_set), len(curr_keys), new_count, closed_count),
+                (
+                    snapshot_date,
+                    len(succeeded_set),
+                    len(curr_keys),
+                    new_count,
+                    closed_count,
+                    json.dumps(curr_records, ensure_ascii=False),
+                ),
             )
 
         return {
             "is_baseline": not has_prior_run,
+            "baseline_date": baseline_date,
             "new_count": new_count,
             "closed_count": closed_count,
             "group_net": dict(group_net),
@@ -1328,7 +1417,7 @@ class RadarDatabase:
         snapshot_date: str,
         projects: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
-        """Persist current active expert marketplace listings and compute weekly churn & closed lifespans."""
+        """Persist current active expert marketplace listings and compute rolling 7-day churn & closed lifespans."""
         conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute(
@@ -1338,13 +1427,59 @@ class RadarDatabase:
         has_prior_run = (cursor.fetchone()["c"] or 0) > 0
 
         cursor.execute("SELECT * FROM marketplace_project_snapshots WHERE is_active = 1")
-        prev_active = {row["project_id"]: dict(row) for row in cursor.fetchall()}
+        prev_active_state = {row["project_id"]: dict(row) for row in cursor.fetchall()}
+
+        # Rolling 7-day baseline: most recent run with snapshot_date <= now - 7d;
+        # during initial <7d warm-up fall back to earliest prior run.
+        baseline_active: dict[str, dict[str, Any]] = {}
+        baseline_date: Optional[str] = None
+        if has_prior_run:
+            cutoff_7d = (_date.fromisoformat(snapshot_date[:10]) - timedelta(days=7)).isoformat()
+            cursor.execute(
+                """
+                SELECT snapshot_date, active_projects_json
+                FROM marketplace_snapshot_runs
+                WHERE snapshot_date <= ? AND active_projects_json IS NOT NULL
+                ORDER BY snapshot_date DESC
+                LIMIT 1
+                """,
+                (cutoff_7d,),
+            )
+            base_row = cursor.fetchone()
+            if base_row is None:
+                cursor.execute(
+                    """
+                    SELECT snapshot_date, active_projects_json
+                    FROM marketplace_snapshot_runs
+                    WHERE snapshot_date < ? AND active_projects_json IS NOT NULL
+                    ORDER BY snapshot_date ASC
+                    LIMIT 1
+                    """,
+                    (snapshot_date,),
+                )
+                base_row = cursor.fetchone()
+            if base_row is not None and base_row["active_projects_json"]:
+                baseline_date = str(base_row["snapshot_date"])
+                try:
+                    loaded_base = json.loads(base_row["active_projects_json"])
+                    if isinstance(loaded_base, list):
+                        for item in loaded_base:
+                            if not isinstance(item, Mapping):
+                                continue
+                            pid = str(item.get("project_id") or "").strip()
+                            if pid:
+                                baseline_active[pid] = {
+                                    "project_id": pid,
+                                    "domain_id": str(item.get("domain_id") or "other_specialist"),
+                                }
+                except json.JSONDecodeError:
+                    baseline_active = dict(prev_active_state)
+            else:
+                baseline_active = dict(prev_active_state)
 
         curr_ids: set[str] = set()
-        new_count = 0
-        closed_count = 0
-        domain_new: Counter[str] = Counter()
-        domain_closed: Counter[str] = Counter()
+        curr_records: list[dict[str, str]] = []
+        curr_domains: dict[str, str] = {}
 
         with self._transaction() as tx:
             c = tx.cursor()
@@ -1352,29 +1487,30 @@ class RadarDatabase:
                 pid = str(item.get("project_id") or "").strip()
                 if not pid:
                     continue
-                curr_ids.add(pid)
                 domain_id = str(item.get("domain_id") or "other_specialist")
                 date_posted = str(item.get("date_posted") or "")
                 valid_through = str(item.get("valid_through") or "")
                 rate_min = item.get("rate_min_usd")
                 rate_max = item.get("rate_max_usd")
-
-                if has_prior_run and pid not in prev_active:
-                    new_count += 1
-                    domain_new[domain_id] += 1
+                detail_fetched_at = str(item.get("detail_fetched_at") or "")
+                if pid not in curr_ids:
+                    curr_ids.add(pid)
+                    curr_records.append({"project_id": pid, "domain_id": domain_id})
+                    curr_domains[pid] = domain_id
 
                 c.execute(
                     """
                     INSERT INTO marketplace_project_snapshots
                         (project_id, domain_id, date_posted, valid_through, rate_min_usd, rate_max_usd,
-                         first_seen, last_seen, disappeared_at, is_active)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)
+                         detail_fetched_at, first_seen, last_seen, disappeared_at, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, NULL, 1)
                     ON CONFLICT(project_id) DO UPDATE SET
                         domain_id = excluded.domain_id,
                         date_posted = COALESCE(NULLIF(excluded.date_posted, ''), marketplace_project_snapshots.date_posted),
                         valid_through = COALESCE(NULLIF(excluded.valid_through, ''), marketplace_project_snapshots.valid_through),
                         rate_min_usd = COALESCE(excluded.rate_min_usd, marketplace_project_snapshots.rate_min_usd),
                         rate_max_usd = COALESCE(excluded.rate_max_usd, marketplace_project_snapshots.rate_max_usd),
+                        detail_fetched_at = COALESCE(NULLIF(excluded.detail_fetched_at, ''), marketplace_project_snapshots.detail_fetched_at),
                         last_seen = excluded.last_seen,
                         disappeared_at = NULL,
                         is_active = 1
@@ -1386,16 +1522,15 @@ class RadarDatabase:
                         valid_through,
                         rate_min,
                         rate_max,
+                        detail_fetched_at,
                         snapshot_date,
                         snapshot_date,
                     ),
                 )
 
             if has_prior_run:
-                for pid, prev_row in prev_active.items():
+                for pid in prev_active_state:
                     if pid not in curr_ids:
-                        closed_count += 1
-                        domain_closed[prev_row["domain_id"]] += 1
                         c.execute(
                             """
                             UPDATE marketplace_project_snapshots
@@ -1405,17 +1540,38 @@ class RadarDatabase:
                             (snapshot_date, pid),
                         )
 
+            new_count = 0
+            closed_count = 0
+            domain_new: Counter[str] = Counter()
+            domain_closed: Counter[str] = Counter()
+            if has_prior_run:
+                for pid, dom in curr_domains.items():
+                    if pid not in baseline_active:
+                        new_count += 1
+                        domain_new[dom] += 1
+                for pid, base_item in baseline_active.items():
+                    if pid not in curr_ids:
+                        closed_count += 1
+                        domain_closed[base_item["domain_id"]] += 1
+
             c.execute(
                 """
                 INSERT INTO marketplace_snapshot_runs
-                    (snapshot_date, active_count, new_count, closed_count, summary_json)
-                VALUES (?, ?, ?, ?, NULL)
+                    (snapshot_date, active_count, new_count, closed_count, summary_json, active_projects_json)
+                VALUES (?, ?, ?, ?, NULL, ?)
                 ON CONFLICT(snapshot_date) DO UPDATE SET
                     active_count = excluded.active_count,
                     new_count = excluded.new_count,
-                    closed_count = excluded.closed_count
+                    closed_count = excluded.closed_count,
+                    active_projects_json = excluded.active_projects_json
                 """,
-                (snapshot_date, len(curr_ids), new_count, closed_count),
+                (
+                    snapshot_date,
+                    len(curr_ids),
+                    new_count,
+                    closed_count,
+                    json.dumps(curr_records, ensure_ascii=False),
+                ),
             )
 
         # Compute closed-project lifespan in weeks (using date_posted if present, else first_seen)
@@ -1440,6 +1596,7 @@ class RadarDatabase:
 
         return {
             "is_baseline": not has_prior_run,
+            "baseline_date": baseline_date,
             "new_count": new_count,
             "closed_count": closed_count,
             "domain_new": dict(domain_new),

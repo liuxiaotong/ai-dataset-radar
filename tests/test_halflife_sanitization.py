@@ -282,6 +282,7 @@ def test_build_halflife_snapshot_is_free_of_internal_planning_terms_and_unifies_
                     "file": "weirdml_v3_external.csv",
                     "name": "WeirdML v3",
                     "peak_sota": 43.1,
+                    "companion_peak_sota": 65.3,
                     "edi_slope": 0.167,
                     "release_year": 2026,
                     "latest_eval_date": "2026-11-13",

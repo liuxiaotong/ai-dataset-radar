@@ -21,7 +21,7 @@ import statistics
 import zipfile
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from halflife_sanitizer import find_forbidden_company_mentions
 from utils.async_http import AsyncHTTPClient
@@ -34,6 +34,16 @@ EPOCH_ATTRIBUTION = "Epoch AI (CC-BY 4.0)"
 SATURATION_THRESHOLD_PCT = 70.0
 MAX_CROSSING_STDERR_PCT = 5.0
 MIN_CROSSING_SIGMA = 1.5
+
+# Explicit allowlist for CSVs intentionally using a non-metadata score column.
+# WeirdML v3 keeps efficiency-weighted `Score` as primary while dynamically exposing
+# `Max performance` (full-budget ceiling) via COMPANION_SCORE_COLUMNS.
+EXPLICIT_SCORE_COLUMN_OVERRIDES: dict[str, str] = {
+    "weirdml_v3_external.csv": "Score",
+}
+COMPANION_SCORE_COLUMNS: dict[str, str] = {
+    "weirdml_v3_external.csv": "Max performance",
+}
 
 # Canonical release-year cohort buckets (strict: <2019 never mixed into 2019-2022;
 # 2023 & 2024 merged into 2023-2024 to eliminate n=1 single-benchmark cohort noise).
@@ -293,11 +303,138 @@ def _evaluate_crossing_reliability(
     return True, ""
 
 
+def compute_kaplan_meier(
+    records: Sequence[tuple[float, bool]],
+) -> dict[str, Any]:
+    """Pure-stdlib Kaplan-Meier right-censored survival estimator with Greenwood 95% CI.
+
+    Args:
+        records: Sequence of ``(duration_months, is_event)`` pairs where ``duration_months >= 0``
+            and ``is_event=True`` indicates crossing the 70% saturation threshold while
+            ``is_event=False`` indicates right-censoring at the latest observed evaluation date.
+
+    Returns:
+        Dict with ``n``, ``events``, ``censored``, ``median_months``, ``ci_95`` (``[low, high]``),
+        and ``tail_survival``.
+    """
+    clean = [(max(0.0, float(t)), bool(ev)) for t, ev in records]
+    n = len(clean)
+    if n == 0:
+        return {
+            "n": 0,
+            "events": 0,
+            "censored": 0,
+            "median_months": None,
+            "ci_95": [None, None],
+            "tail_survival": None,
+        }
+
+    events_total = sum(1 for _, ev in clean if ev)
+    censored_total = n - events_total
+    unique_times = sorted({t for t, _ in clean})
+
+    at_risk = n
+    surv = 1.0
+    greenwood_sum = 0.0
+    # Each step: (time_months, S(t), lower_95_S(t), upper_95_S(t))
+    curve: list[tuple[float, float, float, float]] = [(-1.0, 1.0, 1.0, 1.0)]
+
+    for t in unique_times:
+        d = sum(1 for rt, ev in clean if rt == t and ev)
+        c = sum(1 for rt, ev in clean if rt == t and not ev)
+        if d > 0:
+            surv *= 1.0 - (d / at_risk)
+            if at_risk > d:
+                greenwood_sum += d / (at_risk * (at_risk - d))
+                se = surv * math.sqrt(greenwood_sum)
+            else:
+                se = 0.0
+            lo = max(0.0, surv - 1.96 * se)
+            hi = min(1.0, surv + 1.96 * se)
+            curve.append((t, surv, lo, hi))
+        at_risk -= d + c
+
+    def _median_crossing(col_idx: int) -> Optional[float]:
+        for i in range(1, len(curve)):
+            val = curve[i][col_idx]
+            if val < 0.5 - 1e-12:
+                return curve[i][0]
+            if abs(val - 0.5) <= 1e-12:
+                if i + 1 < len(curve):
+                    return (curve[i][0] + curve[i + 1][0]) / 2.0
+                return curve[i][0]
+        return None
+
+    med = _median_crossing(1)
+    ci_low = _median_crossing(2)
+    ci_high = _median_crossing(3)
+    tail_surv = curve[-1][1] if len(curve) > 1 else 1.0
+
+    return {
+        "n": n,
+        "events": events_total,
+        "censored": censored_total,
+        "median_months": round(med, 1) if med is not None else None,
+        "ci_95": [
+            round(ci_low, 1) if ci_low is not None else None,
+            round(ci_high, 1) if ci_high is not None else None,
+        ],
+        "tail_survival": round(tail_surv, 3),
+    }
+
+
+def compute_log_rank_test(
+    group_a: Sequence[tuple[float, bool]],
+    group_b: Sequence[tuple[float, bool]],
+) -> dict[str, Any]:
+    """Two-sample Mantel-Cox log-rank test comparing saturation hazards of two cohorts.
+
+    Negative ``z`` means ``group_b`` (newer cohort) saturates faster than ``group_a`` (baseline).
+    """
+    a = [(max(0.0, float(t)), bool(ev)) for t, ev in group_a]
+    b = [(max(0.0, float(t)), bool(ev)) for t, ev in group_b]
+    event_times = sorted({t for t, ev in (a + b) if ev})
+    obs_a = 0.0
+    exp_a = 0.0
+    var = 0.0
+    for t in event_times:
+        n_a = sum(1 for rt, _ in a if rt >= t)
+        n_b = sum(1 for rt, _ in b if rt >= t)
+        d_a = sum(1 for rt, ev in a if rt == t and ev)
+        d_b = sum(1 for rt, ev in b if rt == t and ev)
+        n_tot = n_a + n_b
+        d_tot = d_a + d_b
+        if n_tot <= 1 or d_tot == 0:
+            continue
+        obs_a += d_a
+        exp_a += d_tot * (n_a / n_tot)
+        var += (n_a * n_b * d_tot * (n_tot - d_tot)) / (n_tot * n_tot * (n_tot - 1))
+
+    if var <= 0.0:
+        return {
+            "z": None,
+            "chi2": None,
+            "p_two_sided": None,
+            "p_one_sided": None,
+        }
+    z = (obs_a - exp_a) / math.sqrt(var)
+    p_two = math.erfc(abs(z) / math.sqrt(2.0))
+    # One-sided test for H1: group_b saturates faster (obs_a < exp_a => z < 0)
+    p_one = 0.5 * math.erfc(-z / math.sqrt(2.0))
+    return {
+        "z": round(z, 3),
+        "chi2": round(z * z, 3),
+        "p_two_sided": round(p_two, 4),
+        "p_one_sided": round(p_one, 4),
+    }
+
+
 def _parse_single_benchmark_csv(
     filename: str,
     text: str,
     *,
     preferred_score_col: Optional[str] = None,
+    companion_score_col: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     rows = list(csv.DictReader(io.StringIO(text)))
     if not rows:
@@ -309,8 +446,16 @@ def _parse_single_benchmark_csv(
     if not score_col or not date_col:
         return None
 
+    matched_companion_col: Optional[str] = None
+    if companion_score_col:
+        for c in cols:
+            if c.lower() == companion_score_col.strip().lower():
+                matched_companion_col = c
+                break
+
     pts: list[tuple[date, float, Optional[float], Optional[float]]] = []
     all_costs: list[tuple[float, float]] = []
+    companion_vals: list[float] = []
     for r in rows:
         d_raw = (r.get(date_col) or "").strip()[:10]
         s_raw = (r.get(score_col) or "").strip().replace("%", "")
@@ -341,6 +486,13 @@ def _parse_single_benchmark_csv(
                         c_val = cf
                 except ValueError:
                     pass
+        if matched_companion_col:
+            comp_raw = (r.get(matched_companion_col) or "").strip().replace("%", "")
+            if comp_raw:
+                try:
+                    companion_vals.append(float(comp_raw))
+                except ValueError:
+                    pass
         pts.append((d, s, se_val, c_val))
         if c_val is not None:
             all_costs.append((s, c_val))
@@ -367,6 +519,15 @@ def _parse_single_benchmark_csv(
                 )
                 for d, s, se, c_val in pts
             ]
+
+    companion_peak_sota: Optional[float] = None
+    if companion_vals:
+        comp_max = max(companion_vals)
+        comp_min = min(companion_vals)
+        if 0.0 <= comp_min and comp_max <= 1.05:
+            companion_peak_sota = round(comp_max * 100.0, 1)
+        elif 0.0 <= comp_min and comp_max <= 105.0:
+            companion_peak_sota = round(comp_max, 1)
 
     # Cumulative SOTA frontier (date, sota_score, stderr, cost) — zero model/company IDs
     frontier: list[tuple[date, float, Optional[float], Optional[float]]] = []
@@ -455,6 +616,10 @@ def _parse_single_benchmark_csv(
     return {
         "file": filename,
         "name": filename.replace("_external.csv", "").replace(".csv", ""),
+        "score_column": score_col,
+        "companion_score_column": matched_companion_col,
+        "companion_peak_sota": companion_peak_sota,
+        "has_stderr_column": bool(stderr_col),
         "rows": len(pts),
         "scale": scale,
         "first_date": first_d.isoformat(),
@@ -593,6 +758,8 @@ def parse_epoch_benchmark_zip(
         frontier_eci_latest = _parse_frontier_eci_latest(zf)
 
         parsed_curves: list[dict[str, Any]] = []
+        undeclared_column_mismatches: list[dict[str, str]] = []
+        applied_overrides: dict[str, str] = {}
         for fn in sorted(zf.namelist()):
             if (
                 not fn.endswith(".csv")
@@ -608,9 +775,32 @@ def parse_epoch_benchmark_zip(
             ):
                 continue
             text = zf.read(fn).decode("utf-8", errors="replace")
-            rec = _parse_single_benchmark_csv(fn, text)
+            override_col = EXPLICIT_SCORE_COLUMN_OVERRIDES.get(fn)
+            meta_col = preferred_score_by_file.get(fn)
+            preferred_col = override_col or meta_col
+            companion_col = COMPANION_SCORE_COLUMNS.get(fn)
+            rec = _parse_single_benchmark_csv(
+                fn,
+                text,
+                preferred_score_col=preferred_col,
+                companion_score_col=companion_col,
+            )
             if rec is not None:
                 parsed_curves.append(rec)
+                if override_col and rec["score_column"].lower() == override_col.lower():
+                    applied_overrides[fn] = rec["score_column"]
+                elif meta_col and not override_col:
+                    # Record only if metadata column actually existed in header yet was not chosen
+                    hdr = next(csv.reader(io.StringIO(text)), [])
+                    hdr_low = {c.strip().lower() for c in hdr}
+                    if meta_col.lower() in hdr_low and rec["score_column"].lower() != meta_col.lower():
+                        undeclared_column_mismatches.append(
+                            {
+                                "file": fn,
+                                "metadata_column": meta_col,
+                                "selected_column": rec["score_column"],
+                            }
+                        )
 
     by_file = {r["file"]: r for r in parsed_curves}
     pct_curves = [r for r in parsed_curves if r["scale"] == "pct"]
@@ -640,21 +830,38 @@ def parse_epoch_benchmark_zip(
             rel_year = int(curve["first_date"][:4])
 
         m_rel_70: Optional[float] = None
+        is_retrospective_70 = False
         if len(rel) == 10 and curve["cross_70"]:
             try:
                 diff = (date.fromisoformat(curve["cross_70"]) - date.fromisoformat(rel)).days / 30.44
-                if diff >= 0:
-                    m_rel_70 = round(diff, 1)
+                if diff < 0:
+                    is_retrospective_70 = True
+                else:
+                    m_rel_70 = round(diff, 2)
             except ValueError:
                 pass
 
         raw_bench = (row.get("benchmark") or curve["name"]).strip()
         label = _sanitize_benchmark_label(raw_bench)
         edi_rec = edi_by_name.get(raw_bench.lower()) or edi_by_name.get(label.lower()) or {}
+        rel_to_70_reliable = (
+            curve["cross_70_stderr"] is None
+            or curve["cross_70_stderr"] <= MAX_CROSSING_STDERR_PCT + 1e-9
+        )
+        has_stderr = bool(
+            curve.get("has_stderr_column")
+            or curve["peak_stderr"] is not None
+            or curve["cross_50_stderr"] is not None
+            or curve["cross_70_stderr"] is not None
+        )
 
         item = {
             "benchmark": label,
             "file": sf,
+            "score_column": curve.get("score_column"),
+            "companion_score_column": curve.get("companion_score_column"),
+            "companion_peak_sota": curve.get("companion_peak_sota"),
+            "has_stderr": has_stderr,
             "release_date": rel,
             "release_year": rel_year,
             "peak_sota": curve["peak_sota"],
@@ -662,6 +869,9 @@ def parse_epoch_benchmark_zip(
             "months_30_to_70": curve["months_30_to_70"],
             "months_50_to_70": curve["months_50_to_70"],
             "months_rel_to_70": m_rel_70,
+            "is_retrospective_70": is_retrospective_70,
+            "rel_to_70_reliable": rel_to_70_reliable,
+            "cross_50": curve["cross_50"],
             "cross_70": curve["cross_70"],
             "cross_50_stderr": curve["cross_50_stderr"],
             "cross_70_stderr": curve["cross_70_stderr"],
@@ -691,7 +901,7 @@ def parse_epoch_benchmark_zip(
             continue
         if (
             item["months_50_to_70"] is not None
-            and item["months_50_to_70"] > 0
+            and item["months_50_to_70"] >= 0
             and not item["crossing_50_to_70_reliable"]
         ):
             noise_filtered_crossings.append(
@@ -707,29 +917,106 @@ def parse_epoch_benchmark_zip(
             )
         joined.append(item)
 
-    # Strict release-year cohort statistics (50% -> 70% unified saturation line, stderr-filtered)
+    # Strict release-year cohort statistics:
+    #   Primary: Kaplan-Meier right-censored effective shelf-life (release -> 70%),
+    #            excluding retrospective benchmarks saturated prior to release (cross_70 < release_date).
+    #   Secondary: Kaplan-Meier takeoff ramp speed (50% -> 70%), including 0-day breakthroughs
+    #              and excluding cross-era retrospective contaminations (e.g. DTBench).
     cohorts: list[dict[str, Any]] = []
+    km_rel_records_by_era: dict[str, list[tuple[float, bool]]] = {}
+    km_50_records_by_era: dict[str, list[tuple[float, bool]]] = {}
+    retro_by_era: dict[str, list[str]] = {}
+    zero_day_all: list[str] = []
+    cross_era_retro_excluded_50: list[str] = []
+
     for era, label_zh, label_en, yr_start, yr_end in COHORT_SPECS:
         items = [x for x in joined if yr_start <= x["release_year"] <= yr_end]
-        m50_70 = sorted(
-            x["months_50_to_70"]
-            for x in items
-            if x["months_50_to_70"] is not None
-            and x["months_50_to_70"] > 0
-            and x["crossing_50_to_70_reliable"]
-        )
-        m30_70 = sorted(
-            x["months_30_to_70"]
-            for x in items
-            if x["months_30_to_70"] is not None
-            and x["months_30_to_70"] > 0
-            and x["crossing_50_to_70_reliable"]
-        )
-        m_rel_70_vals = sorted(
-            x["months_rel_to_70"]
-            for x in items
-            if x["months_rel_to_70"] is not None and x["crossing_50_to_70_reliable"]
-        )
+
+        rel_records: list[tuple[float, bool]] = []
+        retro_names: list[str] = []
+        rel_noise_filtered = 0
+
+        r50_records: list[tuple[float, bool]] = []
+        zero_day_era: list[str] = []
+        m50_70_events: list[float] = []
+        m30_70_events: list[float] = []
+        m_rel_70_events: list[float] = []
+
+        for x in items:
+            rel_s = x["release_date"]
+            c50_s = x["cross_50"]
+            c70_s = x["cross_70"]
+            latest_s = x["latest_eval_date"]
+            is_retro_70 = bool(x["is_retrospective_70"])
+            c70_year = int(c70_s[:4]) if (c70_s and len(c70_s) >= 4 and c70_s[:4].isdigit()) else None
+            is_cross_era_retro = bool(is_retro_70 and c70_year is not None and c70_year < yr_start)
+
+            # 1. Primary KM: release -> 70% (exclude retrospective cross_70 < release_date)
+            if is_retro_70:
+                retro_names.append(x["benchmark"])
+            elif len(rel_s) == 10:
+                try:
+                    rel_d = date.fromisoformat(rel_s)
+                    if c70_s:
+                        if x["rel_to_70_reliable"]:
+                            diff_m = max(0.0, (date.fromisoformat(c70_s) - rel_d).days / 30.44)
+                            rel_records.append((round(diff_m, 2), True))
+                            m_rel_70_events.append(round(diff_m, 1))
+                        else:
+                            rel_noise_filtered += 1
+                    else:
+                        end_d = date.fromisoformat(latest_s[:10])
+                        cens_m = max(0.0, (end_d - rel_d).days / 30.44)
+                        rel_records.append((round(cens_m, 2), False))
+                except ValueError:
+                    pass
+
+            # 2. Secondary KM: 50% -> 70% (incl. 0-day breakthroughs, excl. cross-era retrospective)
+            if is_cross_era_retro:
+                cross_era_retro_excluded_50.append(x["benchmark"])
+            elif c50_s:
+                try:
+                    c50_d = date.fromisoformat(c50_s)
+                    if c70_s:
+                        if x["crossing_50_to_70_reliable"]:
+                            diff50 = max(0.0, (date.fromisoformat(c70_s) - c50_d).days / 30.44)
+                            diff50_r = round(diff50, 2)
+                            r50_records.append((diff50_r, True))
+                            m50_70_events.append(round(diff50, 1))
+                            if diff50 == 0.0:
+                                zero_day_era.append(x["benchmark"])
+                                zero_day_all.append(x["benchmark"])
+                    else:
+                        end_d = date.fromisoformat(latest_s[:10])
+                        cens50 = max(0.0, (end_d - c50_d).days / 30.44)
+                        r50_records.append((round(cens50, 2), False))
+                except ValueError:
+                    pass
+
+            if (
+                not is_cross_era_retro
+                and x["months_30_to_70"] is not None
+                and x["months_30_to_70"] >= 0
+                and x["crossing_50_to_70_reliable"]
+            ):
+                m30_70_events.append(x["months_30_to_70"])
+
+        km_rel_records_by_era[era] = rel_records
+        km_50_records_by_era[era] = r50_records
+        retro_by_era[era] = retro_names
+
+        km_rel = compute_kaplan_meier(rel_records)
+        km_rel["retrospective_excluded_count"] = len(retro_names)
+        km_rel["retrospective_benchmarks"] = retro_names
+        km_rel["noise_filtered_count"] = rel_noise_filtered
+
+        km_50 = compute_kaplan_meier(r50_records)
+        km_50["zero_day_breakthrough_count"] = len(zero_day_era)
+        km_50["zero_day_benchmarks"] = zero_day_era
+
+        m50_70 = sorted(m50_70_events)
+        m30_70 = sorted(m30_70_events)
+        m_rel_70_vals = sorted(m_rel_70_events)
         reached_70 = sum(1 for x in items if x["peak_sota"] >= SATURATION_THRESHOLD_PCT)
         cohorts.append(
             {
@@ -746,6 +1033,12 @@ def parse_epoch_benchmark_zip(
                 "median_months_30_to_70": _round_clean(statistics.median(m30_70), 2) if m30_70 else None,
                 "n_rel_to_70": len(m_rel_70_vals),
                 "median_months_rel_to_70": _round_clean(statistics.median(m_rel_70_vals), 2) if m_rel_70_vals else None,
+                "median_months_rel_to_70_km": km_rel["median_months"],
+                "ci_95_rel_to_70_km": km_rel["ci_95"],
+                "km_rel_to_70": km_rel,
+                "median_months_50_to_70_km": km_50["median_months"],
+                "ci_95_50_to_70_km": km_50["ci_95"],
+                "km_50_to_70": km_50,
             }
         )
 
@@ -758,6 +1051,76 @@ def parse_epoch_benchmark_zip(
         if (base_med and latest_med and base_med > 0)
         else None
     )
+
+    base_km_rel = (baseline_cohort or {}).get("km_rel_to_70") or {}
+    latest_km_rel = (latest_cohort or {}).get("km_rel_to_70") or {}
+    base_km_rel_med = base_km_rel.get("median_months")
+    latest_km_rel_med = latest_km_rel.get("median_months")
+    km_rel_compression_pct = (
+        round((1.0 - latest_km_rel_med / base_km_rel_med) * 100.0, 1)
+        if (base_km_rel_med and latest_km_rel_med is not None and base_km_rel_med > 0)
+        else None
+    )
+    base_km_50 = (baseline_cohort or {}).get("km_50_to_70") or {}
+    latest_km_50 = (latest_cohort or {}).get("km_50_to_70") or {}
+
+    log_rank_rel = compute_log_rank_test(
+        km_rel_records_by_era.get("2019-2022", []),
+        km_rel_records_by_era.get("2025-2026", []),
+    )
+    log_rank_50 = compute_log_rank_test(
+        km_50_records_by_era.get("2019-2022", []),
+        km_50_records_by_era.get("2025-2026", []),
+    )
+
+    # Honest stderr reporting audit (discloses exact share lacking upstream stderr)
+    with_se_benchmarks = [x["benchmark"] for x in joined if x["has_stderr"]]
+    without_se_benchmarks = [x["benchmark"] for x in joined if not x["has_stderr"]]
+    total_retro_count = sum(len(v) for v in retro_by_era.values())
+    all_retro_benchmarks = [b for era_list in retro_by_era.values() for b in era_list]
+    methodology_audit = {
+        "estimator": "kaplan_meier_greenwood_95ci",
+        "censoring_rule": "per_benchmark_latest_eval_date",
+        "primary_metric": "release_to_70_km",
+        "secondary_metric": "50_to_70_km_incl_zero_day",
+        "cohorts_km_rel_to_70": {
+            c["era"]: dict(c["km_rel_to_70"]) for c in cohorts
+        },
+        "cohorts_km_50_to_70": {
+            c["era"]: dict(c["km_50_to_70"]) for c in cohorts
+        },
+        "log_rank_rel_to_70": log_rank_rel,
+        "log_rank_50_to_70": log_rank_50,
+        "retrospective_saturated_before_release": {
+            "total_count": total_retro_count,
+            "by_era": {era: len(names) for era, names in retro_by_era.items()},
+            "benchmarks": all_retro_benchmarks,
+            "cross_era_excluded_from_50_to_70": cross_era_retro_excluded_50,
+        },
+        "zero_day_breakthroughs": {
+            "total_count": len(zero_day_all),
+            "benchmarks": zero_day_all,
+        },
+        "stderr_reporting": {
+            "total_eligible": len(joined),
+            "with_stderr_count": len(with_se_benchmarks),
+            "without_stderr_count": len(without_se_benchmarks),
+            "without_stderr_benchmarks": without_se_benchmarks,
+            "disclosure_zh": (
+                f"纳入 {len(joined)} 项公开基准中，{len(with_se_benchmarks)} 项由上游报告标准误并按 stderr ≤ 5% 校验，"
+                f"其余 {len(without_se_benchmarks)} 项上游未提供标准误列（按默认规则放行并在本审计表如实披露）。"
+            ),
+            "disclosure_en": (
+                f"Of {len(joined)} eligible benchmarks, {len(with_se_benchmarks)} report upstream standard errors "
+                f"(filtered at stderr ≤ 5%); the remaining {len(without_se_benchmarks)} omit stderr upstream and are "
+                f"retained with explicit disclosure."
+            ),
+        },
+        "score_column_audit": {
+            "explicit_overrides": applied_overrides,
+            "undeclared_mismatches": undeclared_column_mismatches,
+        },
+    }
 
     # Representative anonymized curves for chart overlay (preserve complete frontier points)
     representative_curves: list[dict[str, Any]] = []
@@ -886,7 +1249,7 @@ def parse_epoch_benchmark_zip(
         key=lambda item: (-(item["gain_6m"] if item["gain_6m"] is not None else -1.0), item["peak_sota"])
     )
 
-    # Recently saturated 2025-2026 benchmarks (reached >=70% with statistically reliable 50->70)
+    # Recently saturated 2025-2026 benchmarks (reached >=70% with statistically reliable 50->70; excludes cross-era retrospective)
     newly_saturated = [
         {
             "name": x["benchmark"],
@@ -894,6 +1257,7 @@ def parse_epoch_benchmark_zip(
             "peak_sota": x["peak_sota"],
             "peak_stderr": x["peak_stderr"],
             "months_50_to_70": x["months_50_to_70"],
+            "months_rel_to_70": x["months_rel_to_70"],
             "cross_50_stderr": x["cross_50_stderr"],
             "cross_70_stderr": x["cross_70_stderr"],
             "cross_70_date": x["cross_70"],
@@ -905,8 +1269,13 @@ def parse_epoch_benchmark_zip(
         if x["release_year"] >= 2025
         and x["peak_sota"] >= SATURATION_THRESHOLD_PCT
         and x["months_50_to_70"] is not None
-        and x["months_50_to_70"] > 0
+        and x["months_50_to_70"] >= 0
         and x["crossing_50_to_70_reliable"]
+        and not (
+            x["is_retrospective_70"]
+            and x["cross_70"]
+            and int(str(x["cross_70"])[:4]) < 2025
+        )
     ]
     newly_saturated.sort(key=lambda item: (item["months_50_to_70"], item["name"]))
 
@@ -915,6 +1284,9 @@ def parse_epoch_benchmark_zip(
         {
             "name": x["benchmark"],
             "file": x["file"],
+            "score_column": x.get("score_column"),
+            "companion_score_column": x.get("companion_score_column"),
+            "companion_peak_sota": x.get("companion_peak_sota"),
             "release_date": x["release_date"],
             "release_year": x["release_year"],
             "peak_sota": x["peak_sota"],
@@ -925,6 +1297,7 @@ def parse_epoch_benchmark_zip(
             "gain_6m": x["gain_6m"],
             "gain_12m": x["gain_12m"],
             "months_50_to_70": x["months_50_to_70"] if x["crossing_50_to_70_reliable"] else None,
+            "months_rel_to_70": x["months_rel_to_70"],
             "crossing_50_to_70_reliable": x["crossing_50_to_70_reliable"],
             "cost_summary": x["cost_summary"],
             "latest_eval_date": x["latest_eval_date"],
@@ -966,11 +1339,13 @@ def parse_epoch_benchmark_zip(
             "filtered_count": len(noise_filtered_crossings),
         },
         "noise_filtered_crossings": noise_filtered_crossings,
+        "methodology_audit": methodology_audit,
         "frontier_eci_latest": frontier_eci_latest,
         "pre_2019_excluded": pre_2019_excluded,
         "cohorts": cohorts,
         "headline_metrics": {
             "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
+            "primary_metric": "km_rel_to_70",
             "latest_era": "2025-2026",
             "latest_median_months_50_to_70": latest_med,
             "latest_sample_size": latest_cohort["n_50_to_70"] if latest_cohort else 0,
@@ -978,6 +1353,26 @@ def parse_epoch_benchmark_zip(
             "baseline_median_months_50_to_70": base_med,
             "baseline_sample_size": baseline_cohort["n_50_to_70"] if baseline_cohort else 0,
             "compression_pct": compression_pct,
+            "latest_km_rel_to_70_months": latest_km_rel_med,
+            "latest_km_rel_to_70_ci_95": latest_km_rel.get("ci_95") or [None, None],
+            "latest_km_rel_to_70_n": latest_km_rel.get("n", 0),
+            "latest_km_rel_to_70_events": latest_km_rel.get("events", 0),
+            "latest_km_rel_to_70_censored": latest_km_rel.get("censored", 0),
+            "baseline_km_rel_to_70_months": base_km_rel_med,
+            "baseline_km_rel_to_70_ci_95": base_km_rel.get("ci_95") or [None, None],
+            "baseline_km_rel_to_70_n": base_km_rel.get("n", 0),
+            "baseline_km_rel_to_70_events": base_km_rel.get("events", 0),
+            "baseline_km_rel_to_70_censored": base_km_rel.get("censored", 0),
+            "km_rel_to_70_compression_pct": km_rel_compression_pct,
+            "latest_km_50_to_70_months": latest_km_50.get("median_months"),
+            "latest_km_50_to_70_ci_95": latest_km_50.get("ci_95") or [None, None],
+            "latest_km_50_to_70_n": latest_km_50.get("n", 0),
+            "latest_km_50_to_70_events": latest_km_50.get("events", 0),
+            "latest_km_50_to_70_censored": latest_km_50.get("censored", 0),
+            "baseline_km_50_to_70_months": base_km_50.get("median_months"),
+            "baseline_km_50_to_70_ci_95": base_km_50.get("ci_95") or [None, None],
+            "log_rank_rel_to_70": log_rank_rel,
+            "log_rank_50_to_70": log_rank_50,
             "recent_sota_updates_count": recent_sota_updates_count,
             "near_saturation_count": near_saturation_count,
             "fast_climbing_unsaturated_count": fast_climbing_unsaturated_count,
