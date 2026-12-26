@@ -263,6 +263,8 @@ def parse_tau_submissions(
                         series["tau3_banking_single_model"].append((dt, bk))
                 for dom, dom_vals in pass_k_map.items():
                     if dom in domain_pairs and "pass_1" in dom_vals and "pass_4" in dom_vals:
+                        if dom == "banking_knowledge" and sub_type == "custom":
+                            continue
                         domain_pairs[dom].append((dom_vals["pass_1"], dom_vals.get("pass_3"), dom_vals["pass_4"]))
                 if all(
                     dom in pass_k_map and "pass_1" in pass_k_map[dom] and "pass_4" in pass_k_map[dom]

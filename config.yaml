@@ -1858,5 +1858,6 @@ expert_marketplace_tracker:
   job_url_prefix: "/jobs/list_"
   user_agent: "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/; research-snapshot)"
   timeout_seconds: 15
-  rate_limit_rps: 0.5
-  max_new_detail_fetches: 20
+  rate_limit_rps: 2.0
+  max_new_detail_fetches: 50
+  detail_concurrency: 5

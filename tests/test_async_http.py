@@ -235,7 +235,7 @@ class TestAsyncHTTPClientGet:
                     sleep_times.append(duration)
 
                 with patch("asyncio.sleep", side_effect=capture_sleep):
-                    result = await client.get(TEST_URL, max_retries=3, backoff_factor=1.0)
+                    result = await client.get(TEST_URL, max_retries=3, backoff_factor=1.0, jitter_ratio=0.0)
                 assert result == TEST_BODY
                 # backoff_factor * (2 ** attempt): 1*1=1, 1*2=2
                 assert sleep_times == [pytest.approx(1.0), pytest.approx(2.0)]
@@ -564,12 +564,12 @@ class TestAsyncHTTPClientModuleConstants:
         assert DEFAULT_TIMEOUT.sock_read == 12
 
     def test_default_retries(self):
-        """DEFAULT_RETRIES is 2."""
-        assert DEFAULT_RETRIES == 2
+        """DEFAULT_RETRIES is 5 (1 initial attempt + 4 exponential retries)."""
+        assert DEFAULT_RETRIES == 5
 
     def test_default_backoff_factor(self):
-        """DEFAULT_BACKOFF_FACTOR is 0.3."""
-        assert DEFAULT_BACKOFF_FACTOR == 0.3
+        """DEFAULT_BACKOFF_FACTOR is 1.0 (1s / 2s / 4s / 8s + jitter)."""
+        assert DEFAULT_BACKOFF_FACTOR == 1.0
 
     def test_retry_status_codes(self):
         """RETRY_STATUS_CODES contains the expected codes."""

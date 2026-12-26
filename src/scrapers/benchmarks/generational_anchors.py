@@ -458,6 +458,7 @@ class GenerationalAnchorsScraper:
                 return self._fallback(reason, as_of)
 
             # Merge any missing individual anchor from prior cache without overwriting its real timestamp
+            stale_sub_anchors: list[str] = []
             if len(anchors) < 3 and self.cache_path.is_file():
                 try:
                     prev = json.loads(self.cache_path.read_text(encoding="utf-8"))
@@ -486,6 +487,7 @@ class GenerationalAnchorsScraper:
                                 merged["is_stale_fallback"] = True
                                 merged["degrade_reason"] = sub_errors.get(k, "fallback_from_cache")
                                 anchors[k] = merged
+                                stale_sub_anchors.append(str(k))
                 except (OSError, json.JSONDecodeError):
                     pass
 
@@ -495,9 +497,12 @@ class GenerationalAnchorsScraper:
                 if d
             ]
             degrade_note = "; ".join(f"{k}:{v}" for k, v in sorted(sub_errors.items()))
+            stale_sub_anchors_sorted = sorted(set(stale_sub_anchors))
+            has_stale_fallback = bool(stale_sub_anchors_sorted)
             payload = {
-                "status": "ok",
-                "is_stale_fallback": False,
+                "status": "degraded_fallback" if has_stale_fallback else "ok",
+                "is_stale_fallback": has_stale_fallback,
+                "stale_sub_anchors": stale_sub_anchors_sorted,
                 "degrade_reason": degrade_note,
                 "snapshot_date": as_of,
                 "as_of": as_of,
@@ -507,8 +512,21 @@ class GenerationalAnchorsScraper:
                 "latest_eval_date": max(dates) if dates else as_of,
                 "anchors": anchors,
             }
+            if has_stale_fallback:
+                stale_dates = [
+                    d
+                    for k in stale_sub_anchors_sorted
+                    for d in (parse_iso_date((anchors.get(k) or {}).get("last_success_date")),)
+                    if d
+                ]
+                if stale_dates:
+                    oldest_stale = min(stale_dates)
+                    payload["last_success_date"] = oldest_stale
+                    payload["as_of"] = oldest_stale
+                    payload["fallback_attempt_date"] = as_of
             assert_payload_sanitized(payload, context="generational_anchors summary")
-            save_json_cache(self.cache_path, payload)
+            if not has_stale_fallback and not sub_errors:
+                save_json_cache(self.cache_path, payload)
             return payload
         except Exception as exc:
             logger.warning("Generational anchors fetch failed (%s); using fallback", exc)

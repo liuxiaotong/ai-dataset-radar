@@ -91,14 +91,38 @@ _JSONLD_SCRIPT_RE = re.compile(
     r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
     re.DOTALL | re.IGNORECASE,
 )
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_TITLE_TAG_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.DOTALL | re.IGNORECASE)
+_H1_TAG_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.DOTALL | re.IGNORECASE)
+_META_DESC_RE = re.compile(
+    r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',
+    re.DOTALL | re.IGNORECASE,
+)
 
 
-def classify_marketplace_domain(slug_or_title: str) -> str:
-    """Map a listing slug or title into an anonymized domain bucket."""
-    text = str(slug_or_title or "").strip()
+def _strip_html(raw: Any) -> str:
+    text = _HTML_TAG_RE.sub(" ", str(raw or ""))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def classify_marketplace_domain(slug_or_title: str, body_text: str = "") -> str:
+    """Map a listing slug/title (and optional detail body text) into an anonymized domain bucket."""
+    primary = str(slug_or_title or "").strip()
     for domain_id, _, _, pat in MARKETPLACE_DOMAIN_RULES:
-        if pat.search(text):
+        if pat.search(primary):
             return domain_id
+    secondary = _strip_html(body_text)
+    if secondary:
+        # Weight keyword matches across the detail body to classify vague slugs accurately
+        best_domain = "other_specialist"
+        best_hits = 0
+        for domain_id, _, _, pat in MARKETPLACE_DOMAIN_RULES:
+            hits = len(pat.findall(secondary[:4000]))
+            if hits > best_hits:
+                best_hits = hits
+                best_domain = domain_id
+        if best_hits > 0:
+            return best_domain
     return "other_specialist"
 
 
@@ -162,7 +186,7 @@ def _extract_hourly_rate_usd(base_salary: Any) -> tuple[Optional[float], Optiona
 
 
 def parse_jobposting_jsonld(html_text: str) -> Optional[dict[str, Any]]:
-    """Extract normalized ``datePosted``, ``validThrough``, and USD hourly rate from JobPosting JSON-LD."""
+    """Extract normalized ``datePosted``, ``validThrough``, domain, and USD hourly rate from JobPosting JSON-LD."""
     if not html_text:
         return None
     for block in _JSONLD_SCRIPT_RE.findall(html_text):
@@ -178,12 +202,37 @@ def parse_jobposting_jsonld(html_text: str) -> Optional[dict[str, Any]]:
                 continue
             rate_min, rate_max = _extract_hourly_rate_usd(obj.get("baseSalary"))
             title = str(obj.get("title") or "").strip()
+            cat_parts = [
+                str(obj.get("occupationalCategory") or "").strip(),
+                str(obj.get("industry") or "").strip(),
+                _strip_html(obj.get("description") or ""),
+            ]
+            body_text = " ".join(p for p in cat_parts if p)
+            domain_id = classify_marketplace_domain(title, body_text=body_text) if (title or body_text) else ""
             return {
-                "domain_id": classify_marketplace_domain(title) if title else "",
+                "domain_id": domain_id,
                 "date_posted": str(obj.get("datePosted") or "")[:10],
                 "valid_through": str(obj.get("validThrough") or "")[:10],
                 "rate_min_usd": rate_min,
                 "rate_max_usd": rate_max,
+            }
+    # Fallback: classify from HTML title/h1/meta description even when JobPosting JSON-LD is absent
+    fallback_parts: list[str] = []
+    for pat in (_H1_TAG_RE, _TITLE_TAG_RE, _META_DESC_RE):
+        m = pat.search(html_text)
+        if m:
+            txt = _strip_html(m.group(1))
+            if txt:
+                fallback_parts.append(txt)
+    if fallback_parts:
+        dom = classify_marketplace_domain(fallback_parts[0], body_text=" ".join(fallback_parts[1:]))
+        if dom != "other_specialist":
+            return {
+                "domain_id": dom,
+                "date_posted": "",
+                "valid_through": "",
+                "rate_min_usd": None,
+                "rate_max_usd": None,
             }
     return None
 
@@ -207,8 +256,9 @@ class ExpertMarketplaceTracker:
             or "AI-Dataset-Radar/6.0 (+https://knowlyr.com/insights/; research-snapshot)"
         )
         self.timeout_seconds: float = float(cfg.get("timeout_seconds") or 15.0)
-        self.rate_limit_rps: float = float(cfg.get("rate_limit_rps") or 0.5)
-        self.max_new_detail_fetches: int = int(cfg.get("max_new_detail_fetches") or 20)
+        self.rate_limit_rps: float = float(cfg.get("rate_limit_rps") or 2.0)
+        self.max_new_detail_fetches: int = int(cfg.get("max_new_detail_fetches") or 50)
+        self.detail_concurrency: int = max(1, int(cfg.get("detail_concurrency") or 5))
         self._http = http_client
         self._owns_http = http_client is None
         self._db = db
@@ -580,15 +630,26 @@ class ExpertMarketplaceTracker:
                 )
                 return self._load_fallback(reason, as_of)
 
-            # Reuse already-known project metadata from DB to minimize polite detail fetches
+            # Reuse already-known project metadata from DB, but keep backfilling listings
+            # that have never had their detail page fetched (rate_min_usd is None and detail_fetched_at is None).
             known_meta: dict[str, dict[str, Any]] = {}
             if self._db is not None and hasattr(self._db, "get_marketplace_projects_map"):
                 known_meta = self._db.get_marketplace_projects_map()
 
-            to_fetch = [
-                item for item in listings if item["project_id"] not in known_meta
+            def _needs_detail_fetch(project_id: str) -> bool:
+                prev = known_meta.get(project_id)
+                if not prev:
+                    return True
+                return prev.get("rate_min_usd") is None and not prev.get("detail_fetched_at")
+
+            brand_new = [item for item in listings if item["project_id"] not in known_meta]
+            pending_backfill = [
+                item
+                for item in listings
+                if item["project_id"] in known_meta and _needs_detail_fetch(item["project_id"])
             ]
-            # Sample across domains evenly when capping detail fetches on cold start
+            to_fetch = brand_new + pending_backfill
+            # Sample across domains evenly when capping detail fetches per run
             if len(to_fetch) > self.max_new_detail_fetches and self.max_new_detail_fetches > 0:
                 step = max(1, len(to_fetch) // self.max_new_detail_fetches)
                 to_fetch = to_fetch[::step][: self.max_new_detail_fetches]
@@ -596,20 +657,34 @@ class ExpertMarketplaceTracker:
                 to_fetch = []
 
             fetched_details: dict[str, dict[str, Any]] = {}
+            fetched_ok_ids: set[str] = set()
             detail_errors = 0
-            for item in to_fetch:
-                await limiter.acquire()
-                d_status, html_text, _ = await self._fetch_text_with_status(
-                    client,
-                    item["url"],
-                    accept="text/html,application/xhtml+xml,*/*;q=0.8",
+            sem = asyncio.Semaphore(self.detail_concurrency)
+
+            async def _fetch_one_detail(item: dict[str, str]) -> tuple[str, bool, Optional[dict[str, Any]]]:
+                async with sem:
+                    await limiter.acquire()
+                    d_status, html_text, _ = await self._fetch_text_with_status(
+                        client,
+                        item["url"],
+                        accept="text/html,application/xhtml+xml,*/*;q=0.8",
+                    )
+                    if d_status != 200 or not html_text:
+                        return item["project_id"], False, None
+                    return item["project_id"], True, parse_jobposting_jsonld(html_text)
+
+            if to_fetch:
+                detail_results = await asyncio.gather(
+                    *(_fetch_one_detail(item) for item in to_fetch),
+                    return_exceptions=False,
                 )
-                if d_status != 200 or not html_text:
-                    detail_errors += 1
-                    continue
-                parsed_ld = parse_jobposting_jsonld(html_text)
-                if parsed_ld:
-                    fetched_details[item["project_id"]] = parsed_ld
+                for pid, ok, parsed_ld in detail_results:
+                    if not ok:
+                        detail_errors += 1
+                        continue
+                    fetched_ok_ids.add(pid)
+                    if parsed_ld:
+                        fetched_details[pid] = parsed_ld
 
             # Merge known DB metadata + freshly fetched JSON-LD into listing records
             enriched: list[dict[str, Any]] = []
@@ -617,7 +692,20 @@ class ExpertMarketplaceTracker:
                 pid = item["project_id"]
                 prev_m = known_meta.get(pid) or {}
                 new_m = fetched_details.get(pid) or {}
-                domain_id = new_m.get("domain_id") or prev_m.get("domain_id") or item["domain_id"]
+                new_dom = new_m.get("domain_id") or ""
+                prev_dom = prev_m.get("domain_id") or ""
+                # Prefer detail-derived specific domain over vague slug/other_specialist classification
+                if new_dom and new_dom != "other_specialist":
+                    domain_id = new_dom
+                elif prev_dom and prev_dom != "other_specialist":
+                    domain_id = prev_dom
+                else:
+                    domain_id = new_dom or prev_dom or item["domain_id"]
+                detail_fetched_at = (
+                    as_of
+                    if pid in fetched_ok_ids
+                    else (prev_m.get("detail_fetched_at") or "")
+                )
                 enriched.append(
                     {
                         "project_id": pid,
@@ -634,6 +722,7 @@ class ExpertMarketplaceTracker:
                             if new_m.get("rate_max_usd") is not None
                             else prev_m.get("rate_max_usd")
                         ),
+                        "detail_fetched_at": detail_fetched_at,
                     }
                 )
 
