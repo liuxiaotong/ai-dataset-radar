@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 import sys
 from pathlib import Path
@@ -160,6 +161,11 @@ async def test_hf_papers_scraper_fetches_configured_seven_days_and_keeps_org():
 
 @pytest.mark.asyncio
 async def test_modelscope_scraper_parses_current_list_data_and_unix_timestamps():
+    now_utc = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    recent_create_dt = now_utc - timedelta(days=4)
+    recent_update_dt = now_utc - timedelta(days=3)
+    recent_modified_dt = now_utc - timedelta(days=1)
+
     mock_http = MagicMock()
     mock_http.get_json = AsyncMock(
         return_value={
@@ -172,9 +178,9 @@ async def test_modelscope_scraper_parses_current_list_data_and_unix_timestamps()
                     "Namespace": "BAAI",
                     "Downloads": 1234,
                     "Likes": 15,
-                    "GmtCreate": 1796860800,  # 2026-12-10 UTC
-                    "LastUpdatedTime": 1796947200,  # 2026-12-11 UTC
-                    "GmtModified": 1797292800,
+                    "GmtCreate": int(recent_create_dt.timestamp()),
+                    "LastUpdatedTime": int(recent_update_dt.timestamp()),
+                    "GmtModified": int(recent_modified_dt.timestamp()),
                     "Description": None,
                     "ChineseName": "中文评测基准",
                     "License": "MIT",
@@ -191,7 +197,7 @@ async def test_modelscope_scraper_parses_current_list_data_and_unix_timestamps()
                     "Likes": 5,
                     "GmtCreate": 1712738379,  # 2024-04-10
                     "LastUpdatedTime": 1732191992,  # 2024-11-21
-                    "GmtModified": 1797292800,  # bumped by backend stat sync
+                    "GmtModified": int(recent_modified_dt.timestamp()),  # bumped by backend stat sync
                     "Description": "Old dataset",
                     "Tags": [],
                 },
@@ -205,7 +211,7 @@ async def test_modelscope_scraper_parses_current_list_data_and_unix_timestamps()
     assert all_items[0]["id"] == "BAAI/New-Bench-2026"
     assert all_items[0]["description"] == "中文评测基准"
     assert all_items[0]["tags"] == ["visual-question-answering"]
-    assert all_items[0]["last_modified"].startswith("2026-12-11")
+    assert all_items[0]["last_modified"].startswith(recent_update_dt.strftime("%Y-%m-%d"))
     # Old dataset uses LastUpdatedTime (2024-11-21), not backend-bumped GmtModified
     assert all_items[1]["last_modified"].startswith("2024-11-21")
 

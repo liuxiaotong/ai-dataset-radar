@@ -34,7 +34,8 @@ from utils.logging_config import get_logger
 
 logger = get_logger("benchmarks.livebench")
 
-LIVEBENCH_ATTRIBUTION = "LiveBench 2.0 (livebench.ai)"
+LIVEBENCH_ATTRIBUTION = "LiveBench 2.0 (livebench.ai · CC BY 4.0)"
+LIVEBENCH_LICENSE = "CC BY 4.0"
 LIVEBENCH_PUBLIC_URL = "https://livebench.ai/"
 DEFAULT_LIVEBENCH_BASE_URL = "https://livebench.ai"
 DEFAULT_KNOWN_V2_RELEASES: tuple[str, ...] = ("20261014", "20261025", "20261106", "20261216")
@@ -181,6 +182,7 @@ def parse_livebench_v2_releases(
             "snapshot_date": as_of,
             "source_id": "livebench_v2",
             "source_attribution": LIVEBENCH_ATTRIBUTION,
+            "license": LIVEBENCH_LICENSE,
             "source_url": LIVEBENCH_PUBLIC_URL,
             "latest_release_id": None,
             "latest_eval_date": None,
@@ -270,6 +272,7 @@ def parse_livebench_v2_releases(
         "snapshot_date": as_of,
         "source_id": "livebench_v2",
         "source_attribution": LIVEBENCH_ATTRIBUTION,
+        "license": LIVEBENCH_LICENSE,
         "source_url": LIVEBENCH_PUBLIC_URL,
         "latest_release_id": latest_rel["release_id"],
         "latest_eval_date": latest_rel["release_date"],
@@ -327,6 +330,7 @@ class LiveBenchScraper:
             "snapshot_date": as_of,
             "source_id": "livebench_v2",
             "source_attribution": LIVEBENCH_ATTRIBUTION,
+            "license": LIVEBENCH_LICENSE,
             "source_url": LIVEBENCH_PUBLIC_URL,
             "latest_release_id": None,
             "latest_eval_date": None,

@@ -21,6 +21,9 @@ DEFAULT_SWEBENCH_URL = (
     "https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/master/data/leaderboards.json"
 )
 SWEBENCH_PUBLIC_URL = "https://www.swebench.com/"
+SWEBENCH_LICENSE = "MIT (code repository; leaderboard data terms unverified)"
+SWEBENCH_LICENSE_ZH = "代码仓库 MIT（榜单数据条款待核实）"
+SWEBENCH_LICENSE_STATUS = "partial_unverified"
 
 
 def parse_swebench_leaderboards(
@@ -66,6 +69,9 @@ def parse_swebench_leaderboards(
         return {
             "status": "unavailable",
             "leaderboard": str(target_lb.get("name") or leaderboard_name),
+            "license": SWEBENCH_LICENSE,
+            "license_zh": SWEBENCH_LICENSE_ZH,
+            "license_status": SWEBENCH_LICENSE_STATUS,
             "source_url": SWEBENCH_PUBLIC_URL,
             "snapshot_date": as_of,
             "submission_count": 0,
@@ -99,6 +105,9 @@ def parse_swebench_leaderboards(
     return {
         "status": "ok",
         "leaderboard": str(target_lb.get("name") or leaderboard_name),
+        "license": SWEBENCH_LICENSE,
+        "license_zh": SWEBENCH_LICENSE_ZH,
+        "license_status": SWEBENCH_LICENSE_STATUS,
         "source_url": SWEBENCH_PUBLIC_URL,
         "snapshot_date": as_of,
         "submission_count": len(pts),
@@ -167,6 +176,9 @@ class SWEBenchScraper:
             "is_stale_fallback": False,
             "degrade_reason": reason,
             "leaderboard": self.leaderboard_name,
+            "license": SWEBENCH_LICENSE,
+            "license_zh": SWEBENCH_LICENSE_ZH,
+            "license_status": SWEBENCH_LICENSE_STATUS,
             "source_url": SWEBENCH_PUBLIC_URL,
             "snapshot_date": snapshot_date,
             "as_of": None,

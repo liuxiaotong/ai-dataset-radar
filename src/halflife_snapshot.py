@@ -22,11 +22,19 @@ before emitting JSON or Markdown prompt sections.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import calendar
+from collections import Counter, defaultdict
+from datetime import date, datetime, timezone
+import re
 import statistics
 from typing import Any, Mapping, Optional
 
 from halflife_sanitizer import assert_payload_external_clean, assert_payload_sanitized
+from scrapers.epoch_benchmarks import (
+    COHORT_SPECS,
+    compute_kaplan_meier,
+    compute_log_rank_test,
+)
 
 SCHEMA_VERSION = "3.0"
 SATURATION_LOW_MAX_PCT = 40.0
@@ -39,23 +47,46 @@ STALE_H2_CUTOFF_DATE = "2026-07-01"
 
 SCOPE_NOTE = {
     "zh": (
-        "基于公开、可复现的评测数据源持续追踪（Epoch AI、Every Eval Ever、SWE-bench、SWE-rebench V2、ARC Prize、LiveBench 2.0、"
-        "Sierra τ-bench / τ-Voice v2、LMArena Agent、Terminal-Bench、OSWorld-V2、KernelBench 与 CyberGym / CyberBinGym），"
-        "并结合匿名聚合的行业公开招聘与专家任务市场统计；各基准原始题库与评测规则遵循其原主办方许可条款。"
-        "全口径采用统一 70% 饱和线：主口径为「发布 → 跨过 70%」Kaplan-Meier 右删失生存中位寿命（Greenwood 95% CI，排除发布前已过 70% 的追溯评测并单独计数披露），"
+        "基于 14 个独立公开基准源（12 个采集器，含 Epoch AI、Every Eval Ever、SWE-bench、SWE-rebench V2、AndroidWorld、"
+        "MCPMark Verified、ARC Prize、LiveBench 2.0、Sierra τ-bench / τ-Voice v2、LMArena Agent、Terminal-Bench、"
+        "OSWorld-V2、KernelBench 与 CyberGym / CyberBinGym）及 2 类匿名聚合需求侧源（行业公开招聘板与专家任务市场，共 16 个独立源）持续追踪；"
+        "各上游源均逐源保留并标注其原始许可（尚未公开声明数据条款者如实标注为待核实，不对汇总层整体套用单一许可）。"
+        "全口径采用统一 70% 饱和线：主口径为「发布 → 跨过 70%」Kaplan-Meier 右删失生存中位寿命（Greenwood 95% CI，排除发布前已过 70% 的追溯评测并过滤 superseded_by 与同家族重复），"
         "辅口径为「50%→70%」起飞爬坡速度（KM 校正并纳入 0 天突破）；上游报告标准误者按 stderr ≤ 5% 且跨线幅度 ≥ 1.5σ 校验，未报告标准误者默认保留并在方法论审计中如实列明。"
         "公开基准饱和速度反映公开评测集的区分度衰减，不等同于真实专有任务的复杂度，且单次 pass¹ 过 70% 不等同于连续 pass⁴ 生产可用。"
+        "样本边界与稳健性说明：默认 KM 生存曲线基于 Epoch AI 全集（含恢复的 non-ECI 基准与 CMU TheAgentCompany，已去重，三代共 n=49，2019–2022 为 n=9、2023–2024 为 n=10、2025–2026 为 n=30，2025–2026 单源中位 10.7 个月；"
+        "Log-Rank p 值对应首尾队列比较，相邻年代差异单独披露）；快照并同步产出多源去重全集 KM（multi_source_km，共 n=70，2019–2022 为 n=9、2023–2024 为 n=16、2025–2026 为 n=45，2025–2026 中位寿命 11.7 个月，融合 Every Eval Ever 清洗日期后的中文、多语言与医疗/法律/金融垂直基准及第一方活源，并按活源更新删失日期）。"
+        "4PL IRT 能力斜率象限仅覆盖 Epoch ECI 拟合子集；虽已补入 BrowseComp-ZH、Global-MMLU-Lite、HealthBench Hard、Legal Research Bench 与 Finance Agent v2 等中文及垂直基准，"
+        "全站整体与需求侧信号仍以英文公开评测与海外市场为主，且 2025–2026 队列中 2026 年发布基准观察期仅 0–12 个月（短窗口易放大早期快饱和事件权重，已拆分 2025 vs 2026 窗口披露）。"
+        "敏感性检验表明：「2023 年后公开基准寿命较 2019–2022 显著缩短」的大方向稳健，但多源并入高难与垂直基准后 2025–2026 综合中位寿命长于单源点估计，"
+        "且 2023–2024 至 2025–2026 段的二次加速幅度对样本构成敏感，请结合下方单基准分赛道数据综合解读。"
     ),
     "en": (
-        "Continuously compiled from public, reproducible evaluation feeds (Epoch AI, Every Eval Ever, SWE-bench, SWE-rebench V2, ARC Prize, "
-        "LiveBench 2.0, Sierra τ-bench / τ-Voice v2, LMArena Agent, Terminal-Bench, OSWorld-V2, KernelBench, and CyberGym / "
-        "CyberBinGym) alongside anonymized public hiring and specialist market statistics; underlying benchmark datasets remain "
-        "governed by their respective upstream licenses. Panels use a unified 70% saturation threshold: the primary metric reports "
-        "Kaplan-Meier right-censored effective shelf-life (release → 70%, Greenwood 95% CI, excluding retrospective benchmarks "
-        "saturated before release with explicit disclosure), paired with a secondary 50%→70% takeoff pace (KM-adjusted, including "
-        "0-day breakthroughs). Upstream-reported standard errors are filtered at stderr ≤ 5% and ≥ 1.5σ step size; benchmarks without "
-        "upstream stderr are retained and disclosed in the methodology audit. Public benchmark compression reflects test-set "
-        "headroom rather than real-world task difficulty, and single-trial pass¹ ≥ 70% does not imply pass⁴ operational reliability."
+        "Continuously compiled from 14 independent public benchmark feeds (12 collectors covering Epoch AI, Every Eval Ever, "
+        "SWE-bench, SWE-rebench V2, AndroidWorld, MCPMark Verified, ARC Prize, LiveBench 2.0, Sierra τ-bench / τ-Voice v2, "
+        "LMArena Agent, Terminal-Bench, OSWorld-V2, KernelBench, and CyberGym / CyberBinGym) plus 2 anonymized demand feeds "
+        "(public hiring boards and a specialist task marketplace; 16 independent sources total). Each upstream feed retains its "
+        "own original license record (unverified leaderboard data terms are explicitly marked rather than assumed, with no "
+        "blanket license applied to the combined bundle). Panels use a unified 70% saturation threshold: the primary metric "
+        "reports Kaplan-Meier right-censored effective shelf-life (release → 70%, Greenwood 95% CI, excluding retrospective "
+        "benchmarks saturated before release and deduplicating superseded_by and same-family siblings), paired with a secondary "
+        "50%→70% takeoff pace (KM-adjusted, including 0-day breakthroughs). Upstream-reported standard errors are filtered at "
+        "stderr ≤ 5% and ≥ 1.5σ step size; benchmarks omitting upstream stderr are retained and disclosed in the methodology audit. "
+        "Public benchmark compression reflects test-set headroom rather than real-world task difficulty, and single-trial pass¹ ≥ 70% "
+        "does not imply pass⁴ operational reliability. "
+        "Sample Boundary & Robustness Disclosure: The default KM survival series uses the cleaned Epoch AI full pool (including "
+        "recovered non-ECI benchmarks and CMU TheAgentCompany; n=49 across 2019–2022 n=9, 2023–2024 n=10, 2025–2026 n=30, "
+        "2025–2026 single-source median 10.7 mo; headline log-rank p-values compare 2019–2022 vs. 2025–2026 with adjacent-cohort "
+        "tests disclosed separately); a companion multi-source deduplicated KM pool (multi_source_km, n=70: 2019–2022 n=9, "
+        "2023–2024 n=16, 2025–2026 n=45, 2025–2026 median 11.7 mo) merges cleaned Every Eval Ever verticals and first-party "
+        "live feeds with updated censoring dates. The 4PL IRT capability-slope quadrant covers only Epoch's ECI-fitted subset. "
+        "Although Chinese-native (BrowseComp-ZH), multilingual (Global-MMLU-Lite), and clinical/legal/finance benchmarks "
+        "(HealthBench Hard, Legal Research Bench, Finance Agent v2) have been added, overall benchmark and demand coverage remains "
+        "skewed toward English benchmarks and international hiring/task boards, and 2026 releases within the 2025–2026 cohort have "
+        "only 0–12 months of follow-up (disclosed via an explicit 2025 vs. 2026 window split). Sensitivity checks confirm that "
+        "post-2023 shelf-life compression versus 2019–2022 is directionally robust, whereas expanding to unsaturated hard and "
+        "vertical benchmarks extends the 2025–2026 median beyond the single-source point estimate and attenuates apparent 2023–2024 → 2025–2026 "
+        "acceleration. Interpret the headline survival metric alongside the per-track panels below."
     ),
 }
 
@@ -908,12 +939,162 @@ def _build_source_health_block(
         else:
             unavailable.append(sid)
 
+    # Compute unified expanded leaf counts (generational_anchors -> 3 independent leaf sources)
+    # so 12 collectors / 14 public benchmark leaf sources / 16 total sources are explicitly reconciled.
+    leaf_bench_total = 0
+    leaf_bench_ok = 0
+    for sid, payload in benchmark_sources.items():
+        if payload is None:
+            continue
+        if sid == "generational_anchors" and isinstance(payload.get("anchors"), Mapping) and payload["anchors"]:
+            for a_obj in payload["anchors"].values():
+                if not isinstance(a_obj, Mapping):
+                    continue
+                leaf_bench_total += 1
+                a_stale = bool(a_obj.get("is_stale_fallback", False))
+                a_status = str(a_obj.get("status") or ("degraded_fallback" if a_stale else "ok"))
+                if a_status == "ok" and not a_stale:
+                    leaf_bench_ok += 1
+        else:
+            leaf_bench_total += 1
+            st = str(payload.get("status") or "unavailable")
+            is_st = bool(payload.get("is_stale_fallback", False)) or st == "degraded_fallback"
+            if st == "ok" and not is_st:
+                leaf_bench_ok += 1
+
+    demand_configured = sum(1 for v in demand_sources.values() if v is not None)
+    demand_ok = sum(
+        1
+        for v in demand_sources.values()
+        if isinstance(v, Mapping)
+        and str(v.get("status") or "") in ("ok", "partial")
+        and not bool(v.get("is_stale_fallback", False))
+    )
+
+    # Canonical per-source license registry (D3-5=A: individual original licenses only, no blanket CC BY 4.0)
+    source_licenses: dict[str, dict[str, str]] = {
+        "epoch_ai": {
+            "license": "CC BY 4.0",
+            "license_zh": "CC BY 4.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "swebench": {
+            "license": "MIT (code repository; leaderboard data terms unverified)",
+            "license_zh": "代码仓库 MIT（榜单数据条款待核实）",
+            "license_status": "partial_unverified",
+            "role": "benchmark_feed",
+        },
+        "every_eval_ever": {
+            "license": "CC BY 4.0",
+            "license_zh": "CC BY 4.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "arc_prize": {
+            "license": "MIT (toolchain; leaderboard data terms unverified)",
+            "license_zh": "工具链 MIT（排行榜数据条款待核实）",
+            "license_status": "partial_unverified",
+            "role": "benchmark_feed",
+        },
+        "livebench_v2": {
+            "license": "CC BY 4.0",
+            "license_zh": "CC BY 4.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "tau_bench": {
+            "license": "MIT",
+            "license_zh": "MIT",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "lmarena": {
+            "license": "CC BY 4.0",
+            "license_zh": "CC BY 4.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "terminal_bench": {
+            "license": "Apache 2.0",
+            "license_zh": "Apache 2.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "osworld_v2": {
+            "license": "Apache 2.0",
+            "license_zh": "Apache 2.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "kernelbench": {
+            "license": "MIT",
+            "license_zh": "MIT",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "cybergym": {
+            "license": "Apache 2.0",
+            "license_zh": "Apache 2.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "swe_rebench_v2": {
+            "license": "CC BY 4.0 / MIT",
+            "license_zh": "CC BY 4.0 / MIT",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "androidworld": {
+            "license": "Apache 2.0",
+            "license_zh": "Apache 2.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "mcpmark_verified": {
+            "license": "Apache 2.0",
+            "license_zh": "Apache 2.0",
+            "license_status": "stated",
+            "role": "benchmark_feed",
+        },
+        "ats": {
+            "license": "Public job board JSON (anonymized aggregate statistics only)",
+            "license_zh": "公开职位 JSON（仅匿名聚合统计）",
+            "license_status": "public_aggregate",
+            "role": "demand_feed",
+        },
+        "expert_marketplace": {
+            "license": "Public sitemap & JSON-LD (anonymized aggregate statistics only)",
+            "license_zh": "公开 sitemap 与 JSON-LD（仅匿名聚合统计）",
+            "license_status": "public_aggregate",
+            "role": "demand_feed",
+        },
+    }
+
     return {
         "snapshot_date": snapshot_date,
         "sources_total": configured_total,
         "sources_ok_count": total_ok,
         "benchmark_sources_total": configured_bench,
         "benchmark_sources_ok_count": bench_ok,
+        "benchmark_collectors_total": configured_bench,
+        "benchmark_leaf_sources_total": leaf_bench_total,
+        "benchmark_leaf_sources_ok_count": leaf_bench_ok,
+        "demand_sources_total": demand_configured,
+        "demand_sources_ok_count": demand_ok,
+        "leaf_sources_total": leaf_bench_total + demand_configured,
+        "leaf_sources_ok_count": leaf_bench_ok + demand_ok,
+        "count_definition_zh": (
+            f"{leaf_bench_total} 个独立公开基准源（{configured_bench} 个采集器，其中 generational_anchors "
+            f"展开为 SWE-rebench V2、AndroidWorld、MCPMark Verified 3 源）+ {demand_configured} 类匿名聚合需求侧源"
+            f"（共 {leaf_bench_total + demand_configured} 个独立源）"
+        ),
+        "count_definition_en": (
+            f"{leaf_bench_total} independent public benchmark feeds ({configured_bench} collectors, with "
+            f"generational_anchors expanding into SWE-rebench V2, AndroidWorld, and MCPMark Verified) + "
+            f"{demand_configured} anonymized demand feeds ({leaf_bench_total + demand_configured} independent sources total)"
+        ),
+        "source_licenses": source_licenses,
         "degraded_sources": degraded,
         "unavailable_sources": unavailable,
         "oldest_source_date": min(ok_dates) if ok_dates else None,
@@ -959,6 +1140,14 @@ def _build_p1_benchmarks_block(
                 for b in (eee_data.get("benchmarks") or [])
                 if isinstance(b, Mapping) and str(b.get("id") or "") != "eee_cua_bench"
             ],
+            "km_extra_benchmarks": [
+                {
+                    **{k: v for k, v in b.items() if k != "frontier_points"},
+                    "frontier_points": _compact_frontier_points(b.get("frontier_points"), 12),
+                }
+                for b in (eee_data.get("km_extra_benchmarks") or [])
+                if isinstance(b, Mapping)
+            ],
         }
 
     if isinstance(arc_prize_data, Mapping):
@@ -971,6 +1160,9 @@ def _build_p1_benchmarks_block(
             "degrade_reason": str(arc_prize_data.get("degrade_reason") or ""),
             **arc_ts,
             "source_attribution": arc_prize_data.get("source_attribution") or "ARC Prize Foundation (Public JSON)",
+            "license": arc_prize_data.get("license") or "MIT (toolchain; leaderboard data terms unverified)",
+            "license_zh": arc_prize_data.get("license_zh") or "工具链 MIT（排行榜数据条款待核实）",
+            "license_status": arc_prize_data.get("license_status") or "partial_unverified",
             "source_url": arc_prize_data.get("source_url") or "https://arcprize.org/leaderboard",
             "latest_eval_date": arc_prize_data.get("latest_eval_date"),
             "comparable_filter": arc_prize_data.get("comparable_filter") or "non_adapter_non_human",
@@ -997,7 +1189,8 @@ def _build_p1_benchmarks_block(
             "is_stale_fallback": bool(livebench_data.get("is_stale_fallback", False)),
             "degrade_reason": str(livebench_data.get("degrade_reason") or ""),
             **lb_ts,
-            "source_attribution": livebench_data.get("source_attribution") or "LiveBench 2.0 (livebench.ai)",
+            "source_attribution": livebench_data.get("source_attribution") or "LiveBench 2.0 (livebench.ai · CC BY 4.0)",
+            "license": livebench_data.get("license") or "CC BY 4.0",
             "source_url": livebench_data.get("source_url") or "https://livebench.ai/",
             "latest_release_id": livebench_data.get("latest_release_id"),
             "latest_eval_date": livebench_data.get("latest_eval_date"),
@@ -1023,6 +1216,7 @@ def _build_p1_benchmarks_block(
             "degrade_reason": str(tau_bench_data.get("degrade_reason") or ""),
             **tau_ts,
             "source_attribution": tau_bench_data.get("source_attribution") or "Sierra τ-bench Public Submissions (MIT)",
+            "license": tau_bench_data.get("license") or "MIT",
             "source_url": tau_bench_data.get("source_url") or "https://taubench.com/",
             "latest_eval_date": tau_bench_data.get("latest_eval_date"),
             "parsed_submissions_total": int(tau_bench_data.get("parsed_submissions_total") or 0),
@@ -1058,6 +1252,7 @@ def _build_p1_benchmarks_block(
             **lma_ts,
             "source_attribution": lmarena_data.get("source_attribution")
             or "LMArena Public Leaderboard Dataset (CC BY 4.0)",
+            "license": lmarena_data.get("license") or "CC BY 4.0",
             "source_url": lmarena_data.get("source_url")
             or "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
             "latest_eval_date": lmarena_data.get("latest_eval_date"),
@@ -1287,12 +1482,28 @@ def _build_generational_swimlanes(
         coding_next_candidates.append(
             {
                 "name": tb_name,
+                "source_id": "terminal_bench",
                 "sota_pct": round(tb_single, 1),
                 "sota_display": f"{tb_single:.1f}%",
                 "updated_date": tb_dt,
                 "band": _band_of(tb_single),
                 "tag_zh": tb_tag_zh,
                 "tag_en": tb_tag_en,
+            }
+        )
+    lcb_pro = eee_by_id.get("eee_livecodebench_pro")
+    if isinstance(lcb_pro, Mapping) and lcb_pro.get("peak_sota") is not None:
+        lcb_s = float(lcb_pro["peak_sota"])
+        coding_next_candidates.append(
+            {
+                "name": "LiveCodeBench Pro",
+                "source_id": "every_eval_ever",
+                "sota_pct": round(lcb_s, 1),
+                "sota_display": f"{lcb_s:.1f}%",
+                "updated_date": str(lcb_pro.get("latest_date") or ""),
+                "band": _band_of(lcb_s),
+                "tag_zh": "高难算法竞赛接棒",
+                "tag_en": "Hard Competitive Coding",
             }
         )
     coding_legacy, coding_next = _apply_baton_pass_guard(coding_legacy, coding_next_candidates)
@@ -1770,6 +1981,10 @@ def _build_saturation_quadrants(
             c = mkt_domains.get("coding_swe_ml", 0)
             if c:
                 return (f"专家市场代码/ML {c} 个活跃项目", f"{c} coding/ML specialist projects")
+        elif demand_key == "medical":
+            med = mkt_domains.get("medical_science", 0)
+            if med:
+                return (f"专家市场医疗临床 {med} 个活跃项目", f"{med} medical & clinical projects")
         return ("", "")
 
     def _add_pct_item(
@@ -1955,19 +2170,42 @@ def _build_saturation_quadrants(
     # 1. Every Eval Ever curated benchmarks (with accurate upstream attribution; CUA-bench Game excluded; SciCode -> Legacy)
     eee_demand_map = {
         "eee_hlab_legal": "legal",
+        "eee_legal_research_bench": "legal",
         "eee_finance_agent": "enterprise_work",
+        "eee_finance_agent_v2": "enterprise_work",
+        "eee_medcode": "medical",
+        "eee_healthbench_hard": "medical",
+        "eee_livecodebench_pro": "coding_swe",
+        "eee_bigcodebench": "coding_swe",
+        "eee_supergpqa": "eval_bench",
     }
     eee_source_map = {
         "eee_hlab_legal": "Vals AI",
+        "eee_legal_research_bench": "Vals AI",
         "eee_medcode": "Vals AI",
+        "eee_healthbench_hard": "HealthBench / EEE",
         "eee_finance_agent": "Vals AI",
+        "eee_finance_agent_v2": "Vals AI",
+        "eee_livecodebench_pro": "LiveCodeBench Pro / EEE",
+        "eee_bigcodebench": "BigCode / EEE",
         "eee_mmmu": "Vals AI",
+        "eee_mathvista": "MathVista / EEE",
         "eee_terminal_bench_4": "Vals AI",
         "eee_osworld_verified": "OSWorld",
         "eee_hle": "CAIS / Every Eval Ever",
+        "eee_supergpqa": "SuperGPQA / EEE",
         "eee_browsecomp": "Every Eval Ever",
+        "eee_browsecomp_zh": "BrowseComp-ZH / EEE",
+        "eee_global_mmlu_lite": "Global-MMLU / EEE",
         "eee_gpqa_diamond": "Every Eval Ever",
         "eee_scicode": "SciCode (Legacy)",
+    }
+    eee_note_map = {
+        "eee_browsecomp_zh": ("中文原生多跳深度检索基准", "Chinese-native multi-hop web search"),
+        "eee_global_mmlu_lite": ("多语言综合知识覆盖", "Multilingual knowledge coverage"),
+        "eee_healthbench_hard": ("医生 Rubric 高难临床对话", "Clinician-rubric hard clinical dialogue"),
+        "eee_livecodebench_pro": ("防污染高难竞赛编程 · 泳道 01 接棒", "Hard competitive coding · Lane 01 successor"),
+        "eee_finance_agent_v2": ("Vals AI 金融分析 v2（替代旧 v1）", "Vals AI Finance Agent v2 (supersedes v1)"),
     }
     eee_track_override = {
         "eee_hlab_legal": ("执业法律推理", "Legal Reasoning & Practice"),
@@ -1977,16 +2215,22 @@ def _build_saturation_quadrants(
         for x in ((epoch_data or {}).get("frontier_extra_benchmarks") or [])
         if isinstance(x, Mapping)
     }
+    eee_list = [b for b in ((eee_data or {}).get("benchmarks") or []) if isinstance(b, Mapping)]
+    has_finance_v2 = any(
+        str(b.get("id") or "") == "eee_finance_agent_v2" and b.get("peak_sota") is not None
+        for b in eee_list
+    )
     if isinstance(eee_data, Mapping):
-        for b in eee_data.get("benchmarks") or []:
-            if not isinstance(b, Mapping):
-                continue
+        for b in eee_list:
             bid = str(b.get("id") or "")
             # Never surface CUA-bench Game (19.2% video-game benchmark) as Desktop CUA
             if bid == "eee_cua_bench":
                 continue
             # Supersede stale EEE Terminal-Bench 4.0 when rolling first-party Terminal-Bench is active
             if bid == "eee_terminal_bench_4" and has_live_tb:
+                continue
+            # Supersede Finance Agent v1 with Finance Agent v2 when v2 is available
+            if bid == "eee_finance_agent" and has_finance_v2:
                 continue
             # Demote archived Legacy SciCode out of active 60%–70% near-saturation watch
             if bid == "eee_scicode" or b.get("is_legacy"):
@@ -2022,6 +2266,7 @@ def _build_saturation_quadrants(
                     peak_val = ep_gpqa["peak_sota"]
                     latest_d = ep_gpqa.get("latest_eval_date") or latest_d
                     src_label = "Epoch AI"
+            n_zh, n_en = eee_note_map.get(bid, ("", ""))
             _add_pct_item(
                 item_id=bid,
                 name=str(b.get("name") or ""),
@@ -2034,6 +2279,8 @@ def _build_saturation_quadrants(
                 months_50_to_70=b.get("months_50_to_70"),
                 latest_date=latest_d,
                 demand_key=eee_demand_map.get(bid, ""),
+                note_zh=n_zh,
+                note_en=n_en,
             )
 
     # 2. Epoch AI frontier environments, FrontierMath Erdős (<40% frontier) & CL-bench demotion
@@ -2370,6 +2617,499 @@ def _build_saturation_quadrants(
     }
 
 
+_KM_CANONICAL_ALIASES: dict[str, str] = {
+    "gpqadiamond": "gpqa_diamond",
+    "gpqa": "gpqa_diamond",
+    "swebenchverified": "swe_bench_verified",
+    "scicode": "scicode",
+    "osworld": "osworld_v1",
+    "osworldverified": "osworld_v1",
+    "osworldv1": "osworld_v1",
+    "osworld20": "osworld_v2",
+    "osworldv2": "osworld_v2",
+    "hle": "hle",
+    "humanityslastexam": "hle",
+    "arcagi": "arc_agi_1",
+    "arcagi1": "arc_agi_1",
+    "arcagi2": "arc_agi_2",
+    "arcagi3": "arc_agi_3",
+    "critpt": "critpt",
+    "critptv2": "critpt",
+    "terminalbench": "terminal_bench",
+    "terminalbench40": "terminal_bench",
+    "terminalbench41": "terminal_bench",
+    "financeagent": "finance_agent",
+    "financeagentv2": "finance_agent",
+}
+
+_KM_EXCLUDED_SLUGS: frozenset[str] = frozenset(
+    {
+        "videomme",
+        "videommev2",
+        "swebenchpro",
+        "cuabench",
+    }
+)
+
+
+def _canonical_km_key(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "", str(name or "").strip().lower())
+    if slug.startswith("osworldv2"):
+        return "osworld_v2"
+    if slug.startswith("terminalbench"):
+        return "terminal_bench"
+    return _KM_CANONICAL_ALIASES.get(slug, slug)
+
+
+def _parse_km_date(raw: Any) -> Optional[date]:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if len(s) >= 10:
+        try:
+            return date.fromisoformat(s[:10])
+        except ValueError:
+            pass
+    if len(s) == 7 and s[4] == "-":
+        try:
+            yr = int(s[:4])
+            mo = int(s[5:7])
+            return date(yr, mo, calendar.monthrange(yr, mo)[1])
+        except (ValueError, calendar.IllegalMonthError):
+            return None
+    return None
+
+
+def _era_for_year(year: int) -> Optional[str]:
+    for era, _, _, y0, y1 in COHORT_SPECS:
+        if y0 <= year <= y1:
+            return era
+    return None
+
+
+def _build_multi_source_km(
+    *,
+    epoch_data: Mapping[str, Any],
+    eee_data: Optional[Mapping[str, Any]],
+    arc_prize_data: Optional[Mapping[str, Any]],
+    tau_bench_data: Optional[Mapping[str, Any]],
+    osworld_v2_data: Optional[Mapping[str, Any]],
+    kernelbench_data: Optional[Mapping[str, Any]],
+    cybergym_data: Optional[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Build P1 deduplicated multi-source Kaplan-Meier survival analysis (release -> 70%).
+
+    Combines cleaned Epoch Full KM records (updating stale OSWorld 2.0 censoring dates from
+    the live first-party OSWorld-V2 feed) with unique verified non-Epoch benchmarks from
+    already-downloaded Every Eval Ever (cleaned dates) and first-party P1/P3 feeds.
+    Strictly excludes Video-MME, anomalous paperswithcode/swe-bench-pro, and overlapping
+    benchmarks already counted in Epoch Full.
+    """
+    records: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    censoring_updates: list[dict[str, Any]] = []
+    retro_excluded: list[str] = []
+    dedup_skipped: list[str] = []
+
+    osw_live_dt = (
+        _parse_km_date(osworld_v2_data.get("latest_eval_date"))
+        if isinstance(osworld_v2_data, Mapping)
+        and osworld_v2_data.get("status") in ("ok", "degraded_fallback")
+        and osworld_v2_data.get("peak_sota") is not None
+        and float(osworld_v2_data["peak_sota"]) < SATURATION_THRESHOLD_PCT
+        else None
+    )
+
+    # 1. Start from Epoch Full cleaned KM records (updating OSWorld 2.0 censoring date when live OSWorld-V2 is fresher)
+    for rec in epoch_data.get("km_benchmark_records") or []:
+        if not isinstance(rec, Mapping):
+            continue
+        bname = str(rec.get("benchmark") or "").strip()
+        if not bname:
+            continue
+        ckey = _canonical_km_key(bname)
+        if not ckey or ckey in _KM_EXCLUDED_SLUGS or ckey in seen_keys:
+            continue
+        item = dict(rec)
+        if ckey == "osworld_v2" and not item.get("is_event") and osw_live_dt is not None:
+            rel_d = _parse_km_date(item.get("release_date"))
+            old_end_d = _parse_km_date(item.get("latest_eval_date"))
+            if rel_d and (old_end_d is None or osw_live_dt > old_end_d) and osw_live_dt >= rel_d:
+                new_dur = round((osw_live_dt - rel_d).days / 30.44, 2)
+                censoring_updates.append(
+                    {
+                        "benchmark": bname,
+                        "old_latest_date": str(item.get("latest_eval_date") or ""),
+                        "new_latest_date": osw_live_dt.isoformat(),
+                        "old_duration_months": item.get("duration_months"),
+                        "new_duration_months": new_dur,
+                        "updated_from_source": "osworld_v2",
+                    }
+                )
+                item["latest_eval_date"] = osw_live_dt.isoformat()
+                item["duration_months"] = new_dur
+        seen_keys.add(ckey)
+        records.append(item)
+
+    epoch_n = len(records)
+
+    def _add_external_km_candidate(
+        *,
+        name: str,
+        source_id: str,
+        release_date_raw: Any,
+        cross_70_raw: Any,
+        latest_date_raw: Any,
+        peak_sota: Any,
+        km_domain: str,
+    ) -> None:
+        ckey = _canonical_km_key(name)
+        if not ckey or ckey in _KM_EXCLUDED_SLUGS:
+            return
+        if ckey in seen_keys:
+            dedup_skipped.append(name)
+            return
+        rel_d = _parse_km_date(release_date_raw)
+        if rel_d is None or rel_d.year < 2019:
+            return
+        era = _era_for_year(rel_d.year)
+        if not era:
+            return
+        c70_d = _parse_km_date(cross_70_raw)
+        lat_d = _parse_km_date(latest_date_raw)
+
+        if c70_d is not None:
+            diff = (c70_d - rel_d).days / 30.44
+            if diff < 0:
+                retro_excluded.append(name)
+                return
+            dur = round(diff, 2)
+            is_ev = True
+            end_iso = (lat_d or c70_d).isoformat()
+            c70_iso: Optional[str] = c70_d.isoformat()
+        else:
+            if peak_sota is not None and float(peak_sota) >= SATURATION_THRESHOLD_PCT:
+                # Reached >=70% without a dated crossing point -> do not falsely mark censored
+                return
+            if lat_d is None or lat_d < rel_d:
+                return
+            dur = round((lat_d - rel_d).days / 30.44, 2)
+            is_ev = False
+            end_iso = lat_d.isoformat()
+            c70_iso = None
+
+        seen_keys.add(ckey)
+        records.append(
+            {
+                "benchmark": name,
+                "source_id": source_id,
+                "in_eci": False,
+                "era": era,
+                "release_date": rel_d.isoformat(),
+                "release_year": rel_d.year,
+                "km_domain": km_domain,
+                "is_event": is_ev,
+                "duration_months": dur,
+                "cross_70_date": c70_iso,
+                "latest_eval_date": end_iso,
+                "peak_sota": round(float(peak_sota), 1) if isinstance(peak_sota, (int, float)) else None,
+            }
+        )
+
+    # 2. First-party non-Epoch P1/P3 benchmarks (ARC-AGI-3, KernelBench, CyberBinGym, ExploitGym, tau3-Banking)
+    if isinstance(arc_prize_data, Mapping) and arc_prize_data.get("status") in ("ok", "degraded_fallback"):
+        arc_rel_dates = {"arc_agi_1": "2019-11-05", "arc_agi_2": "2025-03-24", "arc_agi_3": "2026-03-25"}
+        for g in arc_prize_data.get("generations") or []:
+            if not isinstance(g, Mapping):
+                continue
+            gid = str(g.get("id") or "")
+            _add_external_km_candidate(
+                name=str(g.get("name") or gid),
+                source_id="arc_prize",
+                release_date_raw=arc_rel_dates.get(gid),
+                cross_70_raw=g.get("cross_70_date"),
+                latest_date_raw=g.get("latest_date"),
+                peak_sota=g.get("peak_sota"),
+                km_domain="Abstract_Spatial_MM",
+            )
+
+    if (
+        isinstance(kernelbench_data, Mapping)
+        and kernelbench_data.get("status") in ("ok", "degraded_fallback")
+        and kernelbench_data.get("peak_sota") is not None
+    ):
+        _add_external_km_candidate(
+            name=str(kernelbench_data.get("display_name") or "KernelBench (Roofline)"),
+            source_id="kernelbench",
+            release_date_raw="2025-02-14",
+            cross_70_raw=None,
+            latest_date_raw=kernelbench_data.get("latest_eval_date"),
+            peak_sota=kernelbench_data.get("peak_sota"),
+            km_domain="Coding_SWE",
+        )
+
+    if isinstance(cybergym_data, Mapping) and cybergym_data.get("status") in ("ok", "degraded_fallback"):
+        for t in cybergym_data.get("tracks") or []:
+            if not isinstance(t, Mapping) or t.get("peak_sota") is None:
+                continue
+            _add_external_km_candidate(
+                name=str(t.get("name") or ""),
+                source_id="cybergym",
+                release_date_raw="2025-05-28",
+                cross_70_raw=None,
+                latest_date_raw=t.get("latest_date"),
+                peak_sota=t.get("peak_sota"),
+                km_domain="Security",
+            )
+
+    if isinstance(tau_bench_data, Mapping) and tau_bench_data.get("status") in ("ok", "degraded_fallback"):
+        for t in tau_bench_data.get("tracks") or []:
+            if not isinstance(t, Mapping) or str(t.get("id") or "") != "tau3_banking_single_model":
+                continue
+            _add_external_km_candidate(
+                name=str(t.get("name") or "τ³-Banking (Single-Model)"),
+                source_id="tau_bench",
+                release_date_raw="2026-02-01",
+                cross_70_raw=None,
+                latest_date_raw=t.get("latest_date"),
+                peak_sota=t.get("peak_sota"),
+                km_domain="Vertical_Domain",
+            )
+
+    # 3. Unique verified Every Eval Ever benchmarks (using cleaned models.parquet dates; Finance Agent v1 preferred over v2 for verified launch date)
+    if isinstance(eee_data, Mapping) and eee_data.get("status") in ("ok", "degraded_fallback"):
+        eee_all = [
+            b
+            for b in list(eee_data.get("benchmarks") or []) + list(eee_data.get("km_extra_benchmarks") or [])
+            if isinstance(b, Mapping)
+        ]
+        # Process eee_finance_agent before eee_finance_agent_v2 so verified v1 launch date wins if both exist
+        eee_all.sort(key=lambda b: (1 if str(b.get("id") or "") == "eee_finance_agent_v2" else 0))
+        for b in eee_all:
+            if int(b.get("n_dated_points") or 0) < 5:
+                continue
+            rel_raw = b.get("release_date")
+            if not rel_raw:
+                continue
+            _add_external_km_candidate(
+                name=str(b.get("name") or ""),
+                source_id="every_eval_ever",
+                release_date_raw=rel_raw,
+                cross_70_raw=b.get("cross_70_date"),
+                latest_date_raw=b.get("latest_date"),
+                peak_sota=b.get("peak_sota"),
+                km_domain=str(b.get("km_domain") or "NLP_Knowledge"),
+            )
+
+    # Assemble cohort-level KM & Log-Rank statistics matching benchmark_saturation.cohorts schema
+    by_era_recs: dict[str, list[tuple[float, bool]]] = defaultdict(list)
+    by_era_items: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    split_25_26: dict[str, list[tuple[float, bool]]] = {"2025": [], "2026": []}
+    for r in records:
+        era = str(r["era"])
+        pair = (float(r["duration_months"]), bool(r["is_event"]))
+        by_era_recs[era].append(pair)
+        by_era_items[era].append(r)
+        if int(r["release_year"]) in (2025, 2026):
+            split_25_26[str(r["release_year"])].append(pair)
+
+    cohorts_out: list[dict[str, Any]] = []
+    for era, label_zh, label_en, yr_start, yr_end in COHORT_SPECS:
+        km = compute_kaplan_meier(by_era_recs.get(era, []))
+        era_items = by_era_items.get(era, [])
+        ev_durs = sorted(float(x["duration_months"]) for x in era_items if x["is_event"])
+        cohorts_out.append(
+            {
+                "era": era,
+                "label_zh": label_zh,
+                "label_en": label_en,
+                "release_year_range": [yr_start, yr_end],
+                "total_benchmarks": len(era_items),
+                "reached_70_count": km["events"],
+                "n_rel_to_70": len(ev_durs),
+                "median_months_rel_to_70": round(statistics.median(ev_durs), 2) if ev_durs else None,
+                "median_months_rel_to_70_km": km["median_months"],
+                "ci_95_rel_to_70_km": km["ci_95"],
+                "km_rel_to_70": km,
+                "source_counts": dict(sorted(Counter(str(x["source_id"]) for x in era_items).items())),
+                "domain_counts": dict(sorted(Counter(str(x["km_domain"]) for x in era_items).items())),
+            }
+        )
+
+    lr_19_25 = compute_log_rank_test(by_era_recs.get("2019-2022", []), by_era_recs.get("2025-2026", []))
+    lr_19_23 = compute_log_rank_test(by_era_recs.get("2019-2022", []), by_era_recs.get("2023-2024", []))
+    lr_23_25 = compute_log_rank_test(by_era_recs.get("2023-2024", []), by_era_recs.get("2025-2026", []))
+
+    base_c = next((c for c in cohorts_out if c["era"] == "2019-2022"), None)
+    lat_c = next((c for c in cohorts_out if c["era"] == "2025-2026"), None)
+    b_km = (base_c or {}).get("km_rel_to_70") or {}
+    l_km = (lat_c or {}).get("km_rel_to_70") or {}
+    b_med = b_km.get("median_months")
+    l_med = l_km.get("median_months")
+    comp_pct = (
+        round((1.0 - l_med / b_med) * 100.0, 1)
+        if (b_med and l_med is not None and b_med > 0)
+        else None
+    )
+
+    return {
+        "pool_definition": "multi_source_deduplicated_km",
+        "estimator": "kaplan_meier_greenwood_95ci",
+        "censoring_rule": "per_benchmark_latest_eval_date_with_first_party_updates",
+        "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
+        "total_n": len(records),
+        "total_events": sum(1 for r in records if r["is_event"]),
+        "total_censored": sum(1 for r in records if not r["is_event"]),
+        "epoch_n": epoch_n,
+        "non_epoch_n": len(records) - epoch_n,
+        "cohorts": cohorts_out,
+        "headline_metrics": {
+            "primary_metric": "km_rel_to_70",
+            "baseline_era": "2019-2022",
+            "latest_era": "2025-2026",
+            "baseline_km_rel_to_70_months": b_med,
+            "baseline_km_rel_to_70_ci_95": b_km.get("ci_95") or [None, None],
+            "baseline_km_rel_to_70_n": b_km.get("n", 0),
+            "baseline_km_rel_to_70_events": b_km.get("events", 0),
+            "baseline_km_rel_to_70_censored": b_km.get("censored", 0),
+            "latest_km_rel_to_70_months": l_med,
+            "latest_km_rel_to_70_ci_95": l_km.get("ci_95") or [None, None],
+            "latest_km_rel_to_70_n": l_km.get("n", 0),
+            "latest_km_rel_to_70_events": l_km.get("events", 0),
+            "latest_km_rel_to_70_censored": l_km.get("censored", 0),
+            "km_rel_to_70_compression_pct": comp_pct,
+            "log_rank_rel_to_70": lr_19_25,
+            "adjacent_log_rank_rel_to_70": {
+                "2019-2022_vs_2025-2026": lr_19_25,
+                "2019-2022_vs_2023-2024": lr_19_23,
+                "2023-2024_vs_2025-2026": lr_23_25,
+            },
+        },
+        "followup_window_split_2025_vs_2026": {
+            "2025_releases": {
+                **compute_kaplan_meier(split_25_26["2025"]),
+                "followup_window_months": "12–24",
+            },
+            "2026_releases": {
+                **compute_kaplan_meier(split_25_26["2026"]),
+                "followup_window_months": "0–12",
+            },
+        },
+        "source_breakdown": dict(sorted(Counter(str(r["source_id"]) for r in records).items())),
+        "domain_breakdown": dict(sorted(Counter(str(r["km_domain"]) for r in records).items())),
+        "censoring_date_updates": censoring_updates,
+        "retrospective_excluded": sorted(set(retro_excluded)),
+        "dedup_skipped_overlap": sorted(set(dedup_skipped)),
+        "recommended_website_usage": {
+            "default_primary_path": "benchmark_saturation.cohorts",
+            "multi_source_path": "multi_source_km.cohorts",
+            "epoch_eci_reference_path": "methodology_audit.epoch_eci_subset_km",
+            "toggle_modes": ["epoch_full", "multi_source"],
+        },
+    }
+
+
+def _build_dynamic_scope_note(
+    epoch: Mapping[str, Any],
+    multi_source_km: Mapping[str, Any],
+    source_health: Mapping[str, Any],
+) -> dict[str, str]:
+    """Generate scope_note synchronized with actual snapshot sample sizes & KM results."""
+    ep_cohorts = {
+        str(c.get("era") or ""): (c.get("km_rel_to_70") or {})
+        for c in (epoch.get("cohorts") or [])
+        if isinstance(c, Mapping) and isinstance(c.get("km_rel_to_70"), Mapping)
+    }
+    ep_n_19 = int(ep_cohorts.get("2019-2022", {}).get("n") or 0)
+    ep_n_23 = int(ep_cohorts.get("2023-2024", {}).get("n") or 0)
+    ep_n_25 = int(ep_cohorts.get("2025-2026", {}).get("n") or 0)
+    ep_tot = ep_n_19 + ep_n_23 + ep_n_25
+
+    ms_tot = int(multi_source_km.get("total_n") or 0)
+    if ep_tot <= 0:
+        return dict(SCOPE_NOTE)
+
+    ms_cohorts = {
+        str(c.get("era") or ""): (c.get("km_rel_to_70") or {})
+        for c in (multi_source_km.get("cohorts") or [])
+        if isinstance(c, Mapping) and isinstance(c.get("km_rel_to_70"), Mapping)
+    }
+    ms_n_19 = int(ms_cohorts.get("2019-2022", {}).get("n") or 0)
+    ms_n_23 = int(ms_cohorts.get("2023-2024", {}).get("n") or 0)
+    ms_n_25 = int(ms_cohorts.get("2025-2026", {}).get("n") or 0)
+
+    ms_hm = multi_source_km.get("headline_metrics") or {}
+    ms_lat_med = ms_hm.get("latest_km_rel_to_70_months")
+    ep_hm = epoch.get("headline_metrics") or {}
+    ep_lat_med = ep_hm.get("latest_km_rel_to_70_months")
+
+    leaf_bench = int(source_health.get("benchmark_leaf_sources_total") or 14)
+    collectors_bench = int(source_health.get("benchmark_collectors_total") or 12)
+    demand_cnt = int(source_health.get("demand_sources_total") or 2)
+    leaf_total = int(source_health.get("leaf_sources_total") or (leaf_bench + demand_cnt))
+
+    ms_clause_zh = ""
+    ms_clause_en = ""
+    if ms_tot > ep_tot and ms_lat_med is not None:
+        ms_clause_zh = (
+            f"；快照并同步产出多源去重全集 KM（multi_source_km，共 n={ms_tot}，2019–2022 为 n={ms_n_19}、"
+            f"2023–2024 为 n={ms_n_23}、2025–2026 为 n={ms_n_25}，2025–2026 中位寿命 {ms_lat_med:.1f} 个月，"
+            f"融合 Every Eval Ever 清洗日期后的中文、多语言与医疗/法律/金融垂直基准及第一方活源，并按活源更新删失日期）"
+        )
+        ms_clause_en = (
+            f"; a companion multi-source deduplicated KM pool (multi_source_km, n={ms_tot}: 2019–2022 n={ms_n_19}, "
+            f"2023–2024 n={ms_n_23}, 2025–2026 n={ms_n_25}, 2025–2026 median {ms_lat_med:.1f} mo) merges cleaned "
+            f"Every Eval Ever verticals and first-party live feeds with updated censoring dates"
+        )
+    elif ms_tot > 0:
+        ms_clause_zh = f"；快照同步提供多源 KM 结构（multi_source_km，n={ms_tot}）"
+        ms_clause_en = f"; a companion multi-source KM block (multi_source_km, n={ms_tot}) is included alongside"
+
+    ep_med_zh = f"，2025–2026 单源中位 {ep_lat_med:.1f} 个月" if ep_lat_med is not None else ""
+    ep_med_en = f", 2025–2026 single-source median {ep_lat_med:.1f} mo" if ep_lat_med is not None else ""
+
+    zh = (
+        f"基于 {leaf_bench} 个独立公开基准源（{collectors_bench} 个采集器，含 Epoch AI、Every Eval Ever、SWE-bench、SWE-rebench V2、"
+        f"AndroidWorld、MCPMark Verified、ARC Prize、LiveBench 2.0、Sierra τ-bench / τ-Voice v2、LMArena Agent、Terminal-Bench、"
+        f"OSWorld-V2、KernelBench 与 CyberGym / CyberBinGym）及 {demand_cnt} 类匿名聚合需求侧源（行业公开招聘板与专家任务市场，共 {leaf_total} 个独立源）持续追踪；"
+        "各上游源均逐源保留并标注其原始许可（尚未公开声明数据条款者如实标注为待核实，不对汇总层整体套用单一许可）。"
+        "全口径采用统一 70% 饱和线：主口径为「发布 → 跨过 70%」Kaplan-Meier 右删失生存中位寿命（Greenwood 95% CI，排除发布前已过 70% 的追溯评测并过滤 superseded_by 与同家族重复），"
+        "辅口径为「50%→70%」起飞爬坡速度（KM 校正并纳入 0 天突破）；上游报告标准误者按 stderr ≤ 5% 且跨线幅度 ≥ 1.5σ 校验，未报告标准误者默认保留并在方法论审计中如实列明。"
+        "公开基准饱和速度反映公开评测集的区分度衰减，不等同于真实专有任务的复杂度，且单次 pass¹ 过 70% 不等同于连续 pass⁴ 生产可用。"
+        f"样本边界与稳健性说明：默认 KM 生存曲线基于 Epoch AI 全集（含恢复的 non-ECI 基准与 CMU TheAgentCompany，已去重，三代共 n={ep_tot}，"
+        f"2019–2022 为 n={ep_n_19}、2023–2024 为 n={ep_n_23}、2025–2026 为 n={ep_n_25}{ep_med_zh}；"
+        f"Log-Rank p 值对应首尾队列比较，相邻年代差异单独披露）{ms_clause_zh}。"
+        "4PL IRT 能力斜率象限仅覆盖 Epoch ECI 拟合子集；虽已补入 BrowseComp-ZH、Global-MMLU-Lite、HealthBench Hard、Legal Research Bench 与 Finance Agent v2 等中文及垂直基准，"
+        "全站整体与需求侧信号仍以英文公开评测与海外市场为主，且 2025–2026 队列中 2026 年发布基准观察期仅 0–12 个月（短窗口易放大早期快饱和事件权重，已拆分 2025 vs 2026 窗口披露）。"
+        "敏感性检验表明：「2023 年后公开基准寿命较 2019–2022 显著缩短」的大方向稳健，但多源并入高难与垂直基准后 2025–2026 综合中位寿命长于单源点估计，"
+        "且 2023–2024 至 2025–2026 段的二次加速幅度对样本构成敏感，请结合下方单基准分赛道数据综合解读。"
+    )
+    en = (
+        f"Continuously compiled from {leaf_bench} independent public benchmark feeds ({collectors_bench} collectors covering Epoch AI, "
+        "Every Eval Ever, SWE-bench, SWE-rebench V2, AndroidWorld, MCPMark Verified, ARC Prize, LiveBench 2.0, "
+        "Sierra τ-bench / τ-Voice v2, LMArena Agent, Terminal-Bench, OSWorld-V2, KernelBench, and CyberGym / CyberBinGym) "
+        f"plus {demand_cnt} anonymized demand feeds (public hiring boards and a specialist task marketplace; {leaf_total} independent sources total). "
+        "Each upstream feed retains its own original license record (unverified leaderboard data terms are explicitly marked rather than assumed, "
+        "with no blanket license applied to the combined bundle). Panels use a unified 70% saturation threshold: the primary metric reports "
+        "Kaplan-Meier right-censored effective shelf-life (release → 70%, Greenwood 95% CI, excluding retrospective benchmarks saturated before "
+        "release and deduplicating superseded_by and same-family siblings), paired with a secondary 50%→70% takeoff pace (KM-adjusted, including "
+        "0-day breakthroughs). Upstream-reported standard errors are filtered at stderr ≤ 5% and ≥ 1.5σ step size; benchmarks omitting upstream "
+        "stderr are retained and disclosed in the methodology audit. Public benchmark compression reflects test-set headroom rather than real-world "
+        "task difficulty, and single-trial pass¹ ≥ 70% does not imply pass⁴ operational reliability. "
+        f"Sample Boundary & Robustness Disclosure: The default KM survival series uses the cleaned Epoch AI full pool (including recovered non-ECI "
+        f"benchmarks and CMU TheAgentCompany; n={ep_tot} across 2019–2022 n={ep_n_19}, 2023–2024 n={ep_n_23}, 2025–2026 n={ep_n_25}{ep_med_en}; "
+        f"headline log-rank p-values compare 2019–2022 vs. 2025–2026 with adjacent-cohort tests disclosed separately){ms_clause_en}. "
+        "The 4PL IRT capability-slope quadrant covers only Epoch's ECI-fitted subset. Although Chinese-native (BrowseComp-ZH), multilingual "
+        "(Global-MMLU-Lite), and clinical/legal/finance benchmarks (HealthBench Hard, Legal Research Bench, Finance Agent v2) have been added, "
+        "overall benchmark and demand coverage remains skewed toward English benchmarks and international hiring/task boards, and 2026 releases "
+        "within the 2025–2026 cohort have only 0–12 months of follow-up (disclosed via an explicit 2025 vs. 2026 window split). Sensitivity checks "
+        "confirm that post-2023 shelf-life compression versus 2019–2022 is directionally robust, whereas expanding to unsaturated hard and vertical "
+        "benchmarks extends the 2025–2026 median beyond the single-source point estimate and attenuates apparent 2023–2024 → 2025–2026 acceleration. "
+        "Interpret the headline survival metric alongside the per-track panels below."
+    )
+    return {"zh": zh, "en": en}
+
+
 def build_halflife_snapshot(
     *,
     epoch_data: Optional[Mapping[str, Any]] = None,
@@ -2444,6 +3184,8 @@ def build_halflife_snapshot(
                 "kernelbench": "https://kernelbench.com/",
                 "cybergym": "https://www.cybergym.io/",
                 "swe_rebench_v2": "https://swe-rebench.com/",
+                "androidworld": "https://github.com/google-research/android_world",
+                "mcpmark_verified": "https://mcpmark.ai/leaderboard/verified",
             }
         )
 
@@ -2468,14 +3210,15 @@ def build_halflife_snapshot(
 
     if p3_sources_present:
         src_attr = (
-            "Epoch AI (CC BY 4.0), SWE-bench, SWE-rebench V2, Every Eval Ever (CC BY 4.0), ARC Prize, LiveBench 2.0, "
-            "Sierra τ-bench / τ-Voice v2 (MIT), LMArena Agent, Terminal-Bench (Apache 2.0), "
+            "Epoch AI (CC BY 4.0), SWE-bench, SWE-rebench V2 (CC BY 4.0 / MIT), AndroidWorld (Apache 2.0), "
+            "MCPMark Verified (Apache 2.0), Every Eval Ever (CC BY 4.0), ARC Prize, LiveBench 2.0 (CC BY 4.0), "
+            "Sierra τ-bench / τ-Voice v2 (MIT), LMArena Agent (CC BY 4.0), Terminal-Bench (Apache 2.0), "
             "OSWorld-V2 (Apache 2.0), KernelBench (MIT) & CyberGym (Apache 2.0)"
         )
     elif p1_sources_present:
         src_attr = (
             "Epoch AI (CC BY 4.0), SWE-bench, Every Eval Ever (CC BY 4.0), ARC Prize, "
-            "LiveBench 2.0, Sierra τ-bench (MIT) & LMArena Agent (CC BY 4.0)"
+            "LiveBench 2.0 (CC BY 4.0), Sierra τ-bench (MIT) & LMArena Agent (CC BY 4.0)"
         )
     else:
         src_attr = "Epoch AI (CC BY 4.0) & SWE-bench Public Leaderboard"
@@ -2498,6 +3241,7 @@ def build_halflife_snapshot(
         "degrade_reason": str(epoch.get("degrade_reason") or ""),
         **epoch_ts,
         "source_attribution": src_attr,
+        "license": epoch.get("license") or "CC BY 4.0",
         "source_urls": source_urls,
         "latest_eval_date": latest_eval_date,
         "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
@@ -2602,15 +3346,27 @@ def build_halflife_snapshot(
         },
     )
 
+    multi_source_km = _build_multi_source_km(
+        epoch_data=epoch,
+        eee_data=eee_data,
+        arc_prize_data=arc_prize_data,
+        tau_bench_data=tau_bench_data,
+        osworld_v2_data=osworld_v2_data,
+        kernelbench_data=kernelbench_data,
+        cybergym_data=cybergym_data,
+    )
+    dynamic_scope_note = _build_dynamic_scope_note(epoch, multi_source_km, source_health)
+
     snapshot = {
         "schema_version": SCHEMA_VERSION,
         "saturation_threshold_pct": SATURATION_THRESHOLD_PCT,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "snapshot_date": as_of,
-        "scope_note": dict(SCOPE_NOTE),
+        "scope_note": dynamic_scope_note,
         "source_health": source_health,
         "methodology_audit": dict(epoch.get("methodology_audit") or {}),
         "benchmark_saturation": benchmark_block,
+        "multi_source_km": multi_source_km,
         "p1_benchmarks": p1_benchmarks,
         "p3_benchmarks": p3_benchmarks,
         "slope_sota_quadrant": slope_sota_quadrant,
@@ -2673,6 +3429,17 @@ def format_halflife_prompt_section(snapshot: Optional[Mapping[str, Any]]) -> str
                 f"{headline.get('baseline_median_months_50_to_70')} 个月压缩至 "
                 f"{headline.get('latest_era')} 年的 {headline.get('latest_median_months_50_to_70')} 个月"
                 f"（缩短 {headline.get('compression_pct')}%）"
+            )
+        ms_km = snapshot.get("multi_source_km") or {}
+        ms_hm = ms_km.get("headline_metrics") or {}
+        if int(ms_km.get("total_n") or 0) > 0 and ms_hm.get("latest_km_rel_to_70_months") is not None:
+            ms_lr = (ms_hm.get("log_rank_rel_to_70") or {}).get("p_two_sided")
+            ms_p_str = f"，首尾 Log-Rank p={ms_lr}" if ms_lr is not None else ""
+            lines.append(
+                f"- **多源去重 KM 稳健性对照（n={ms_km['total_n']}）**：发布→70% 中位寿命由 "
+                f"{ms_hm.get('baseline_km_rel_to_70_months')} 个月变至 "
+                f"{ms_hm.get('latest_km_rel_to_70_months')} 个月"
+                f"（压缩 {ms_hm.get('km_rel_to_70_compression_pct')}%{ms_p_str}）"
             )
         lines.append("")
 

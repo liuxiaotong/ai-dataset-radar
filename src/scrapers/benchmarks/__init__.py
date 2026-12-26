@@ -29,6 +29,7 @@ from .every_eval_ever import (
     build_model_release_dates_table,
     parse_eee_parquet_bytes,
     parse_eee_rows,
+    validate_model_release_date,
 )
 from .generational_anchors import (
     GenerationalAnchorsScraper,
@@ -95,4 +96,5 @@ __all__ = [
     "parse_tau_voice_leaderboard_json",
     "parse_terminal_bench_payload",
     "stamp_source_fetch_success",
+    "validate_model_release_date",
 ]
