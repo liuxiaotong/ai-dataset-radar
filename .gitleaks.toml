@@ -2,3 +2,15 @@
 # Keep exceptions narrow and evidence-based; do not add blanket path or regex allowlists.
 [extend]
 useDefault = true
+
+[[allowlists]]
+description = "Narrow allowlist for two non-secret schema/dataset identifiers falsely matched by generic-api-key in P2 benchmark collectors"
+condition = "AND"
+paths = [
+  '''^src/scrapers/benchmarks/(metr_horizons|opencompass_vlm)\.py$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^peak_p50_horizon$''',
+  '''^MMBench_TEST_CN_V11$''',
+]

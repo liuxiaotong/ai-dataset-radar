@@ -394,7 +394,7 @@ class METRHorizonsScraper:
     def _fallback(self, reason: str, as_of: str) -> dict[str, Any]:
         cached = load_json_cache(
             self.cache_path,
-            required_key="peak_p50_horizon",
+            required_key="peak_p50_horizon",  # gitleaks:allow
             reason=reason,
             snapshot_date=as_of,
         )

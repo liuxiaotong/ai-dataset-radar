@@ -87,7 +87,7 @@ CURATED_OPENCOMPASS_BENCHMARKS: tuple[dict[str, Any], ...] = (
     {
         "id": "oc_mmbench_cn",
         "name": "MMBench-CN v1.1",
-        "openvlm_key": "MMBench_TEST_CN_V11",
+        "openvlm_dataset": "MMBench_TEST_CN_V11",
         "openvlm_field": "Overall",
         "mmlb_key": None,
         "mathlb_key": None,
@@ -104,7 +104,7 @@ CURATED_OPENCOMPASS_BENCHMARKS: tuple[dict[str, Any], ...] = (
     {
         "id": "oc_ccbench",
         "name": "CCBench",
-        "openvlm_key": "CCBench",
+        "openvlm_dataset": "CCBench",
         "openvlm_field": "Overall",
         "mmlb_key": None,
         "mathlb_key": None,
@@ -121,7 +121,7 @@ CURATED_OPENCOMPASS_BENCHMARKS: tuple[dict[str, Any], ...] = (
     {
         "id": "oc_ocrbench",
         "name": "OCRBench",
-        "openvlm_key": "OCRBench",
+        "openvlm_dataset": "OCRBench",
         "openvlm_field": "Final Score",
         "mmlb_key": "OCRBench",
         "mathlb_key": None,
@@ -138,7 +138,7 @@ CURATED_OPENCOMPASS_BENCHMARKS: tuple[dict[str, Any], ...] = (
     {
         "id": "oc_hallusionbench",
         "name": "HallusionBench",
-        "openvlm_key": "HallusionBench",
+        "openvlm_dataset": "HallusionBench",
         "openvlm_field": "Overall",
         "mmlb_key": "HallusionBench",
         "mathlb_key": None,
@@ -155,7 +155,7 @@ CURATED_OPENCOMPASS_BENCHMARKS: tuple[dict[str, Any], ...] = (
     {
         "id": "oc_mmvet",
         "name": "MMVet",
-        "openvlm_key": "MMVet",
+        "openvlm_dataset": "MMVet",
         "openvlm_field": "Overall",
         "mmlb_key": "MMVet",
         "mathlb_key": None,
@@ -172,7 +172,7 @@ CURATED_OPENCOMPASS_BENCHMARKS: tuple[dict[str, Any], ...] = (
     {
         "id": "oc_blink",
         "name": "BLINK",
-        "openvlm_key": "BLINK",
+        "openvlm_dataset": "BLINK",
         "openvlm_field": "Overall",
         "mmlb_key": None,
         "mathlb_key": None,
@@ -189,7 +189,7 @@ CURATED_OPENCOMPASS_BENCHMARKS: tuple[dict[str, Any], ...] = (
     {
         "id": "oc_mathvision",
         "name": "MathVision",
-        "openvlm_key": None,
+        "openvlm_dataset": None,
         "openvlm_field": None,
         "mmlb_key": None,
         "mathlb_key": "MathVision",
@@ -345,7 +345,7 @@ def parse_opencompass_vlm_payloads(
             if dt_reason and meta.get("Time") not in (None, ""):
                 _record_date_rejection(dt_reason)
             for spec in CURATED_OPENCOMPASS_BENCHMARKS:
-                ov_key = spec.get("openvlm_key")
+                ov_key = spec.get("openvlm_dataset")
                 if not ov_key:
                     continue
                 b_obj = rec.get(ov_key)
